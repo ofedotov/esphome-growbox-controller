@@ -163,7 +163,7 @@ sensor:
       internal: true
 
   - platform: dht
-    model: AM2301
+    model: AM2302
     pin:
       number: GPIO4
       mode:
@@ -172,9 +172,11 @@ sensor:
     temperature:
       id: box_air_temp
       name: "Air Temperature"
+      accuracy_decimals: 1
     humidity:
       id: box_air_rh
       name: "Air Humidity"
+      accuracy_decimals: 1
     update_interval: 15s
 
   - platform: pzemac
