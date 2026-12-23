@@ -380,7 +380,7 @@ growbox::TimeSample GrowBoxController::read_time() const {
   sample.minute = now.minute;
   sample.year = now.year;
   sample.month = now.month;
-  sample.day = now.day;
+  sample.day = now.day_of_month;
   return sample;
 }
 
