@@ -163,7 +163,7 @@ sensor:
       internal: true
 
   - platform: dht
-    model: AM2302
+    model: DHT22_TYPE2
     pin:
       number: GPIO4
       mode:
