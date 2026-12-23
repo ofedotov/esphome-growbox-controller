@@ -156,10 +156,6 @@ void GrowBoxController::loop() {
     publish_telemetry(false);
     persist_if_needed();
   }
-  if (humidifier_switch_ != nullptr && humidifier_switch_->state != last_humid_hw_state_) {
-    last_humid_hw_state_ = humidifier_switch_->state;
-    engine_.on_humidifier_state_changed(last_humid_hw_state_);
-  }
   if (lamp_switch_ != nullptr) {
     engine_.sync_lamp_state(lamp_switch_->state);
   }
@@ -168,6 +164,11 @@ void GrowBoxController::loop() {
   }
   if (exhaust_fan_ != nullptr) {
     engine_.sync_exhaust_fan_state(exhaust_fan_->state, exhaust_fan_->speed);
+  }
+  if (humidifier_switch_ != nullptr && humidifier_switch_->state != last_humid_hw_state_) {
+    last_humid_hw_state_ = humidifier_switch_->state;
+    auto cmds = engine_.on_humidifier_state_changed(last_humid_hw_state_);
+    apply_commands(cmds);
   }
 
   uint32_t now_ms = millis();

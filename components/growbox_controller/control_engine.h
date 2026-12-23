@@ -8,7 +8,7 @@
 namespace growbox {
 
 constexpr uint32_t kPersistedStateMagic = 0x47425835u;  // "GBX5"
-constexpr uint16_t kPersistedStateVersion = 1u;
+constexpr uint16_t kPersistedStateVersion = 2u;
 
 enum class TankStatus : uint8_t {
   OK_2_OF_2 = 0,
@@ -38,7 +38,8 @@ enum class SwitchKey : uint8_t {
   AUTO_PHOTOPERIOD = 0,
   AUTO_HEATING,
   AUTO_HUMIDIFIER,
-  AUTO_FANS,
+  AUTO_CIRCULATION,
+  AUTO_EXHAUST,
   AUTO_WATERING,
   DAYTIME_ONLY_WATERING,
   COUNT,
@@ -111,6 +112,8 @@ struct FanConfig {
   float dehum_trigger_offset_kpa{0.25f};
   float dehum_ramp_span_kpa{0.35f};
   int min_ramp_pct{25};
+  int humidifier_assist_pct{0};
+  uint32_t humidifier_overrun_s{15u};
 };
 
 struct EngineConfig {
@@ -131,7 +134,7 @@ struct PersistedState {
 
   // Profile & tunable setpoints
   uint8_t profile_index{0u};  // 0 = "Custom", 1..N = user-configured presets
-  uint8_t auto_flags{0x20u};  // bit per SwitchKey; default daytime_only_watering ON
+  uint8_t auto_flags{0x40u};  // bit per SwitchKey; default daytime_only_watering ON (bit 6)
   uint8_t tank_status{0u};    // TankStatus
   uint8_t flags{0u};          // bit0=in_watering_cycle, bit1=watering_lockout, bit2=humidifier_lockout, bit3=overheat_active
 
@@ -235,7 +238,7 @@ class ControlEngine {
 
   // Actuator feedback (actual hardware state transitions)
   void on_pump_state_changed(bool on);
-  void on_humidifier_state_changed(bool on);
+  ActuatorCommands on_humidifier_state_changed(bool on);
   void sync_lamp_state(bool on) { lamp_state_ = on; }
   void sync_circ_fan_state(bool on, int speed_pct) {
     circ_fan_on_ = on;
@@ -289,6 +292,8 @@ class ControlEngine {
   bool is_air_temp_fresh() const;
   bool is_air_hum_fresh() const;
   float effective_target_temp(bool day_win) const;
+  int base_circulation_pct() const;
+  bool is_humidifier_assist_active(bool humid_eff_on) const;
   bool resolve_day_window(const TimeSample &time_now);
   void update_heating(bool day_win, ActuatorCommands &cmds);
   void update_humidifier(float vpd_kpa, bool vpd_valid, ActuatorCommands &cmds);
@@ -353,6 +358,8 @@ class ControlEngine {
   uint8_t consecutive_empty_checks_{0u};
   uint32_t last_empty_check_sec_{0u};
   bool has_empty_check_{false};
+  uint32_t humid_overrun_until_sec_{0u};
+  bool has_humid_overrun_{false};
 
   // Lamp / fan mirrored states
   bool lamp_state_{false};

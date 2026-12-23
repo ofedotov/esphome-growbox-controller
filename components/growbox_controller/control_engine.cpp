@@ -79,6 +79,8 @@ void ControlEngine::init(const EngineConfig &config) {
   consecutive_empty_checks_ = 0u;
   last_empty_check_sec_ = 0u;
   has_empty_check_ = false;
+  humid_overrun_until_sec_ = 0u;
+  has_humid_overrun_ = false;
 
   lamp_state_ = false;
   circ_fan_on_ = false;
@@ -335,6 +337,9 @@ void ControlEngine::set_auto_mode(SwitchKey key, bool enabled) {
     current_heat_duty_pct_ = 0.0f;
     heat_integral_ = 0.0f;
   }
+  if (key == SwitchKey::AUTO_CIRCULATION && !enabled) {
+    has_humid_overrun_ = false;
+  }
   if (key == SwitchKey::AUTO_HUMIDIFIER && !prev && enabled) {
     // Toggling Auto Humidifier OFF -> ON clears dry-run lockout (after user refills tanks)
     state_.flags &= static_cast<uint8_t>(~kFlagHumidifierLockout);
@@ -497,8 +502,9 @@ void ControlEngine::on_pump_state_changed(bool on) {
   }
 }
 
-void ControlEngine::on_humidifier_state_changed(bool on) {
-  if (on == humidifier_state_) return;
+ActuatorCommands ControlEngine::on_humidifier_state_changed(bool on) {
+  ActuatorCommands cmds{};
+  if (on == humidifier_state_) return cmds;
   humidifier_state_ = on;
   last_humid_toggle_sec_ = mono_sec_;
   has_humid_toggle_ = true;
@@ -506,7 +512,33 @@ void ControlEngine::on_humidifier_state_changed(bool on) {
     humid_on_since_sec_ = mono_sec_;
     consecutive_empty_checks_ = 0u;
     has_empty_check_ = false;
+    has_humid_overrun_ = false;
+    if (has_auto_flag(SwitchKey::AUTO_CIRCULATION) && config_.fans.humidifier_assist_pct > 0) {
+      int assist_pct = std::min(100, config_.fans.humidifier_assist_pct);
+      int want_circ = std::max(base_circulation_pct(), assist_pct);
+      bool want_on = (want_circ > 0);
+      if (want_on != circ_fan_on_ || (want_on && want_circ != circ_fan_pct_)) {
+        cmds.has_circ_fan_cmd = true;
+        cmds.circ_fan_pct = want_circ;
+      }
+    }
+  } else if (has_auto_flag(SwitchKey::AUTO_CIRCULATION) && config_.fans.humidifier_assist_pct > 0) {
+    if (config_.fans.humidifier_overrun_s > 0u) {
+      humid_overrun_until_sec_ = mono_sec_ + config_.fans.humidifier_overrun_s;
+      has_humid_overrun_ = true;
+    } else {
+      has_humid_overrun_ = false;
+      int want_circ = base_circulation_pct();
+      bool want_on = (want_circ > 0);
+      if (want_on != circ_fan_on_ || (want_on && want_circ != circ_fan_pct_)) {
+        cmds.has_circ_fan_cmd = true;
+        cmds.circ_fan_pct = want_circ;
+      }
+    }
+  } else {
+    has_humid_overrun_ = false;
   }
+  return cmds;
 }
 
 ActuatorCommands ControlEngine::trigger_timed_pulse(int duration_s, bool priming) {
@@ -554,6 +586,17 @@ ActuatorCommands ControlEngine::tick_1s() {
   if (pump_state_ && mono_sec_ >= pump_off_at_sec_) {
     cmds.set_pump_off = true;
   }
+  if (!humidifier_state_ && has_humid_overrun_ && mono_sec_ >= humid_overrun_until_sec_) {
+    has_humid_overrun_ = false;
+    if (has_auto_flag(SwitchKey::AUTO_CIRCULATION)) {
+      int want_circ = base_circulation_pct();
+      bool want_on = (want_circ > 0);
+      if (want_on != circ_fan_on_ || (want_on && want_circ != circ_fan_pct_)) {
+        cmds.has_circ_fan_cmd = true;
+        cmds.circ_fan_pct = want_circ;
+      }
+    }
+  }
   if ((mono_sec_ - quota_window_start_sec_) >= 86400u) {
     state_.daily_pumped_ml = 0.0f;
     quota_window_start_sec_ = mono_sec_;
@@ -588,6 +631,24 @@ bool ControlEngine::is_ble_moisture_stale_fault() const {
 
 float ControlEngine::effective_target_temp(bool day_win) const {
   return day_win ? state_.temp_day_c : state_.temp_night_c;
+}
+
+int ControlEngine::base_circulation_pct() const {
+  if (!has_auto_flag(SwitchKey::AUTO_CIRCULATION)) {
+    return 0;
+  }
+  int pct = static_cast<int>(is_day_window_ ? state_.circ_day_pct : state_.circ_night_pct);
+  return std::max(0, std::min(100, pct));
+}
+
+bool ControlEngine::is_humidifier_assist_active(bool humid_eff_on) const {
+  if (config_.fans.humidifier_assist_pct <= 0) {
+    return false;
+  }
+  if (humid_eff_on) {
+    return true;
+  }
+  return has_humid_overrun_ && (mono_sec_ < humid_overrun_until_sec_);
 }
 
 bool ControlEngine::resolve_day_window(const TimeSample &time_now) {
@@ -727,16 +788,29 @@ void ControlEngine::update_humidifier(float vpd_kpa, bool vpd_valid, ActuatorCom
 
 void ControlEngine::update_fans(bool day_win, bool temp_fresh, float curr_temp, float target_temp,
                                 float vpd_kpa, bool vpd_valid, ActuatorCommands &cmds) {
-  if (!has_auto_flag(SwitchKey::AUTO_FANS)) {
-    return;
+  // Account for pending humidifier transition from this same tick.
+  bool humid_eff_on = cmds.has_humidifier_cmd ? cmds.humidifier_on : humidifier_state_;
+
+  if (has_auto_flag(SwitchKey::AUTO_CIRCULATION)) {
+    bool transitioning_to_overrun =
+        (config_.fans.humidifier_assist_pct > 0 && config_.fans.humidifier_overrun_s > 0u &&
+         humidifier_state_ && !humid_eff_on);
+    bool assist_on = is_humidifier_assist_active(humid_eff_on) || transitioning_to_overrun;
+
+    int want_circ = static_cast<int>(day_win ? state_.circ_day_pct : state_.circ_night_pct);
+    if (assist_on) {
+      want_circ = std::max(want_circ, std::min(100, config_.fans.humidifier_assist_pct));
+    }
+    want_circ = std::max(0, std::min(100, want_circ));
+    bool want_circ_on = (want_circ > 0);
+    if (want_circ_on != circ_fan_on_ || (want_circ_on && want_circ != circ_fan_pct_)) {
+      cmds.has_circ_fan_cmd = true;
+      cmds.circ_fan_pct = want_circ;
+    }
   }
 
-  int want_circ = static_cast<int>(day_win ? state_.circ_day_pct : state_.circ_night_pct);
-  want_circ = std::max(0, std::min(100, want_circ));
-  bool want_circ_on = (want_circ > 0);
-  if (want_circ_on != circ_fan_on_ || (want_circ_on && want_circ != circ_fan_pct_)) {
-    cmds.has_circ_fan_cmd = true;
-    cmds.circ_fan_pct = want_circ;
+  if (!has_auto_flag(SwitchKey::AUTO_EXHAUST)) {
+    return;
   }
 
   int want_exh = static_cast<int>(state_.exhaust_base_pct);
@@ -751,8 +825,6 @@ void ControlEngine::update_fans(bool day_win, bool temp_fresh, float curr_temp, 
     }
   }
 
-  // Account for pending humidifier shutoff from this same tick.
-  bool humid_eff_on = cmds.has_humidifier_cmd ? cmds.humidifier_on : humidifier_state_;
   if (!humid_eff_on && vpd_valid && !std::isnan(vpd_kpa)) {
     float under_vpd = (state_.target_vpd_kpa - config_.fans.dehum_trigger_offset_kpa) - vpd_kpa;
     if (under_vpd > 0.0f) {

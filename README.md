@@ -11,7 +11,7 @@ Standalone, reusable ESPHome external component implementing an autonomous 6-cha
   with conditional anti-windup, configurable overheat cutoff hysteresis (default `35.0 / 34.0 °C`), `soil_temp -> air_temp` fallback, and automatic zeroing of the external feedforward term if `external_temperature_id` is missing or stale (`> 45 min`).
 - **Humidifier VPD loop + PZEM-004T dry-run lockout:**
   On-chip Tetens VPD calculation, `90 s` anti-short-cycle holdoff, `+0.08 / -0.07 kPa` hysteresis, settled power classification (`2/2 OK`, `1/2 Empty`, `2/2 Empty`), and automatic SSR shutoff + independent lockout after `2` consecutive settled checks `< 4.5 W`. Cleared via `Clear Lockout` or toggling `Auto Humidifier VPD` off and on.
-- **Coordinated 12V PWM fans:** Day/night circulation speed plus exhaust fan base speed ramped by over-temperature or excess humidity (low VPD while humidifier is OFF).
+- **Coordinated 12V PWM fans with independent channel switches:** Independent `auto_circulation` (day/night circulation speed plus optional humidifier-coupled blower assist `humidifier_assist_pct` + `humidifier_overrun` post-purge) and `auto_exhaust` (base speed ramped by over-temperature or excess humidity while humidifier is OFF).
 - **Pulse-and-soak watering state machine:** Independent `1 s` pump watchdog (max `60 s`), `90 s` boot stabilize, stale soil sensor pause/fault, `< 5%` probe-in-air guard, soak cooldown, daily mL cap with midnight/24 h rollover, daytime-only with `< 18%` emergency bypass, and 3-pulse no-rise lockout.
 - **Strict idempotent auto loops:** When an `Auto ...` switch is ON, the engine enforces the desired state every control tick. Manual control requires turning that loop's `Auto` switch OFF (except `Manual Pulse`, `Prime Tubing`, and `Emergency Stop`).
 - **Phenophase- and plant-type-agnostic presets:** No built-in botanical presets are shipped. Define any custom `profiles:` and optional `default_profile:` in YAML; when `profiles:` is omitted, the controller starts in `Custom` with neutral physical defaults (`12 h` photoperiod, `22/18 °C`, `1.00 kPa` VPD, `30/45%` moisture). Wide physical setpoint bounds (`5–45 °C`, `0.10–3.00 kPa` VPD, `5–95%` moisture) accommodate cold stratification, dry climates, or high-humidity chambers. Editing any profile-linked setpoint automatically switches the active profile to `Custom`.
@@ -45,7 +45,7 @@ All sub-platform entities are optional under `platform: growbox_controller` with
 - **`binary_sensor`:** `fault_lockout`, `watering_lockout`, `humidifier_lockout`, `humidifier_empty`, `is_day`, `overheat_active`, `external_temp_active`
 - **`text_sensor`:** `watering_status`, `humidifier_tanks`
 - **`number`:** `day_start_hour`, `photoperiod_hours`, `day_target_temp`, `night_target_temp`, `target_vpd`, `circulation_day_speed`, `circulation_night_speed`, `exhaust_base_speed`, `start_moisture`, `target_moisture`, `pulse_duration`, `soak_cooldown`, `max_daily_cap`, `pump_flow_rate`
-- **`switch`:** `auto_photoperiod`, `auto_heating`, `auto_humidifier`, `auto_fans`, `auto_watering`, `daytime_only_watering`
+- **`switch`:** `auto_photoperiod`, `auto_heating`, `auto_humidifier`, `auto_circulation`, `auto_exhaust`, `auto_watering`, `daytime_only_watering`
 - **`select`:** `profile`
 - **`button`:** `manual_pulse`, `emergency_stop`, `clear_lockout`, `prime_tubing`, `reset_daily_volume`
 

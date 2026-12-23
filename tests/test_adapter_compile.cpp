@@ -47,11 +47,12 @@ int main() {
     text_sensor::TextSensor t_status, t_tanks;
 
     GrowBoxSelect sel_prof;
-    GrowBoxSwitch sw_auto_heat, sw_auto_humid, sw_auto_light, sw_auto_fans, sw_auto_water;
+    GrowBoxSwitch sw_auto_heat, sw_auto_humid, sw_auto_light, sw_auto_circ, sw_auto_exh, sw_auto_water;
     sw_auto_heat.set_key(growbox::SwitchKey::AUTO_HEATING);
     sw_auto_humid.set_key(growbox::SwitchKey::AUTO_HUMIDIFIER);
     sw_auto_light.set_key(growbox::SwitchKey::AUTO_PHOTOPERIOD);
-    sw_auto_fans.set_key(growbox::SwitchKey::AUTO_FANS);
+    sw_auto_circ.set_key(growbox::SwitchKey::AUTO_CIRCULATION);
+    sw_auto_exh.set_key(growbox::SwitchKey::AUTO_EXHAUST);
     sw_auto_water.set_key(growbox::SwitchKey::AUTO_WATERING);
 
     GrowBoxNumber num_day_t;
@@ -100,7 +101,8 @@ int main() {
     ctrl.register_switch(&sw_auto_heat);
     ctrl.register_switch(&sw_auto_humid);
     ctrl.register_switch(&sw_auto_light);
-    ctrl.register_switch(&sw_auto_fans);
+    ctrl.register_switch(&sw_auto_circ);
+    ctrl.register_switch(&sw_auto_exh);
     ctrl.register_switch(&sw_auto_water);
     ctrl.register_number(&num_day_t);
     ctrl.register_button(&btn_clear);
@@ -118,7 +120,8 @@ int main() {
     sw_auto_heat.turn_on();
     sw_auto_humid.turn_on();
     sw_auto_light.turn_on();
-    sw_auto_fans.turn_on();
+    sw_auto_circ.turn_on();
+    sw_auto_exh.turn_on();
     sw_auto_water.turn_on();
 
     s_soil_t.publish_state(21.0f);

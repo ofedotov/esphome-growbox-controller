@@ -139,8 +139,10 @@ switch:
       name: "Auto Heating SSR"
     auto_humidifier:
       name: "Auto Humidifier VPD"
-    auto_fans:
-      name: "Auto Fans"
+    auto_circulation:
+      name: "Auto Circulation"
+    auto_exhaust:
+      name: "Auto Exhaust"
     auto_watering:
       name: "Auto Watering"
     daytime_only_watering:
@@ -343,6 +345,9 @@ growbox_controller:
     default_soak_cooldown: 60.0
     default_max_daily_cap: 600.0
     default_pump_flow_rate: 25.0
+  fans:
+    humidifier_assist_pct: 85
+    humidifier_overrun: 15s
   # Optional user-defined climate presets (omit for "Custom" only).
   default_profile: "Balanced"
   profiles:

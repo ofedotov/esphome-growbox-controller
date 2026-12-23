@@ -277,7 +277,8 @@ void test_photoperiod_clock_and_fans() {
   ControlEngine eng;
   eng.init();
   eng.set_auto_mode(SwitchKey::AUTO_PHOTOPERIOD, true);
-  eng.set_auto_mode(SwitchKey::AUTO_FANS, true);
+  eng.set_auto_mode(SwitchKey::AUTO_CIRCULATION, true);
+  eng.set_auto_mode(SwitchKey::AUTO_EXHAUST, true);
   eng.set_setpoint(SetpointKey::DAY_START_HOUR, 7.0f);
   eng.set_setpoint(SetpointKey::PHOTOPERIOD_HOURS, 16.0f);
   eng.set_setpoint(SetpointKey::CIRCULATION_DAY_SPEED, 60.0f);
@@ -479,6 +480,61 @@ void test_configurable_watering_defaults_and_60s_pulse() {
   ++g_tests;
 }
 
+void test_humidifier_blower_assist_and_overrun() {
+  EngineConfig cfg{};
+  cfg.fans.humidifier_assist_pct = 85;
+  cfg.fans.humidifier_overrun_s = 15u;
+
+  ControlEngine eng;
+  eng.init(cfg);
+  eng.set_setpoint(SetpointKey::CIRCULATION_DAY_SPEED, 0.0f);
+  eng.set_setpoint(SetpointKey::CIRCULATION_NIGHT_SPEED, 0.0f);
+  eng.set_setpoint(SetpointKey::EXHAUST_BASE_SPEED, 20.0f);
+
+  // 1. When AUTO_CIRCULATION is OFF, manual fan control is untouched even if humidifier toggles
+  auto c_manual = eng.on_humidifier_state_changed(true);
+  assert(!c_manual.has_circ_fan_cmd);
+  eng.on_humidifier_state_changed(false);
+
+  // 2. Independent channel control: AUTO_CIRCULATION ON while AUTO_EXHAUST stays OFF
+  eng.set_auto_mode(SwitchKey::AUTO_CIRCULATION, true);
+  assert(!eng.get_auto_mode(SwitchKey::AUTO_EXHAUST));
+
+  auto c_ctrl_idle = eng.tick_control(TimeSample{true, 12, 0, 2026, 12, 24});
+  assert(!c_ctrl_idle.has_circ_fan_cmd);
+  assert(!c_ctrl_idle.has_exhaust_fan_cmd);  // Exhaust untouched because AUTO_EXHAUST is OFF
+
+  auto c_on = eng.on_humidifier_state_changed(true);
+  assert(c_on.has_circ_fan_cmd && c_on.circ_fan_pct == 85);
+  eng.sync_circ_fan_state(true, 85);
+
+  auto c_ctrl_active = eng.tick_control(TimeSample{true, 12, 1, 2026, 12, 24});
+  assert(!c_ctrl_active.has_circ_fan_cmd);  // Stays at 85%
+  assert(!c_ctrl_active.has_exhaust_fan_cmd);
+
+  // 3. Turning humidifier OFF keeps blower running during 15 s post-purge overrun
+  auto c_off = eng.on_humidifier_state_changed(false);
+  assert(!c_off.has_circ_fan_cmd);
+
+  for (int i = 0; i < 14; ++i) {
+    auto tick = eng.tick_1s();
+    assert(!tick.has_circ_fan_cmd);
+  }
+  // At t = +15 s, post-purge finishes and returns blower to 0% (OFF)
+  auto tick_done = eng.tick_1s();
+  assert(tick_done.has_circ_fan_cmd && tick_done.circ_fan_pct == 0);
+  eng.sync_circ_fan_state(false, 0);
+
+  // 4. Conversely: AUTO_CIRCULATION OFF + AUTO_EXHAUST ON controls exhaust only
+  eng.set_auto_mode(SwitchKey::AUTO_CIRCULATION, false);
+  eng.set_auto_mode(SwitchKey::AUTO_EXHAUST, true);
+  eng.set_setpoint(SetpointKey::CIRCULATION_DAY_SPEED, 50.0f);
+  auto c_exh_only = eng.tick_control(TimeSample{true, 12, 2, 2026, 12, 24});
+  assert(!c_exh_only.has_circ_fan_cmd);
+  assert(c_exh_only.has_exhaust_fan_cmd && c_exh_only.exhaust_fan_pct == 20);
+  ++g_tests;
+}
+
 }  // namespace
 
 int main() {
@@ -490,6 +546,7 @@ int main() {
   test_watering_guards_and_lockout();
   test_persistence_roundtrip_and_invalid_header();
   test_configurable_watering_defaults_and_60s_pulse();
-  std::printf("PASS: %d/8 control_engine test groups passed.\n", g_tests);
+  test_humidifier_blower_assist_and_overrun();
+  std::printf("PASS: %d/9 control_engine test groups passed.\n", g_tests);
   return 0;
 }

@@ -8,7 +8,8 @@ SWITCH_SPECS = [
     ("auto_photoperiod", SwitchKey.AUTO_PHOTOPERIOD, "mdi:clock-check-outline"),
     ("auto_heating", SwitchKey.AUTO_HEATING, "mdi:radiator"),
     ("auto_humidifier", SwitchKey.AUTO_HUMIDIFIER, "mdi:water-sync"),
-    ("auto_fans", SwitchKey.AUTO_FANS, "mdi:fan-auto"),
+    ("auto_circulation", SwitchKey.AUTO_CIRCULATION, "mdi:weather-windy"),
+    ("auto_exhaust", SwitchKey.AUTO_EXHAUST, "mdi:fan-chevron-up"),
     ("auto_watering", SwitchKey.AUTO_WATERING, "mdi:water-check-outline"),
     ("daytime_only_watering", SwitchKey.DAYTIME_ONLY_WATERING, "mdi:weather-sunny-alert"),
 ]

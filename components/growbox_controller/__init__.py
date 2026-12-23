@@ -65,6 +65,15 @@ CONF_DEFAULT_SOAK_COOLDOWN = "default_soak_cooldown"
 CONF_DEFAULT_MAX_DAILY_CAP = "default_max_daily_cap"
 CONF_DEFAULT_PUMP_FLOW_RATE = "default_pump_flow_rate"
 
+CONF_FANS = "fans"
+CONF_THERMAL_TRIGGER_OFFSET = "thermal_trigger_offset"
+CONF_THERMAL_RAMP_SPAN = "thermal_ramp_span"
+CONF_DEHUM_TRIGGER_OFFSET = "dehum_trigger_offset"
+CONF_DEHUM_RAMP_SPAN = "dehum_ramp_span"
+CONF_MIN_RAMP_PCT = "min_ramp_pct"
+CONF_HUMIDIFIER_ASSIST_PCT = "humidifier_assist_pct"
+CONF_HUMIDIFIER_OVERRUN = "humidifier_overrun"
+
 # Optional custom profiles
 CONF_PROFILES = "profiles"
 CONF_DEFAULT_PROFILE = "default_profile"
@@ -136,6 +145,18 @@ WATERING_SCHEMA = cv.Schema(
     }
 )
 
+FANS_SCHEMA = cv.Schema(
+    {
+        cv.Optional(CONF_THERMAL_TRIGGER_OFFSET, default=1.5): cv.float_range(min=0.1, max=15.0),
+        cv.Optional(CONF_THERMAL_RAMP_SPAN, default=3.0): cv.float_range(min=0.5, max=20.0),
+        cv.Optional(CONF_DEHUM_TRIGGER_OFFSET, default=0.25): cv.float_range(min=0.05, max=2.0),
+        cv.Optional(CONF_DEHUM_RAMP_SPAN, default=0.35): cv.float_range(min=0.05, max=2.0),
+        cv.Optional(CONF_MIN_RAMP_PCT, default=25): cv.int_range(min=0, max=100),
+        cv.Optional(CONF_HUMIDIFIER_ASSIST_PCT, default=0): cv.int_range(min=0, max=100),
+        cv.Optional(CONF_HUMIDIFIER_OVERRUN, default="15s"): cv.positive_time_period_seconds,
+    }
+)
+
 PROFILE_SCHEMA = cv.Schema(
     {
         cv.Required(CONF_NAME): cv.string_strict,
@@ -199,6 +220,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_HEATING): HEATING_SCHEMA,
             cv.Optional(CONF_HUMIDIFIER): HUMIDIFIER_SCHEMA,
             cv.Optional(CONF_WATERING): WATERING_SCHEMA,
+            cv.Optional(CONF_FANS): FANS_SCHEMA,
             cv.Optional(CONF_PROFILES): cv.ensure_list(PROFILE_SCHEMA),
             cv.Optional(CONF_DEFAULT_PROFILE): cv.string_strict,
         }
@@ -267,6 +289,15 @@ async def to_code(config):
         cg.add(hub.set_water_default_soak_cooldown(water[CONF_DEFAULT_SOAK_COOLDOWN]))
         cg.add(hub.set_water_default_max_daily_cap(water[CONF_DEFAULT_MAX_DAILY_CAP]))
         cg.add(hub.set_water_default_pump_flow_rate(water[CONF_DEFAULT_PUMP_FLOW_RATE]))
+
+    if fans := config.get(CONF_FANS):
+        cg.add(hub.set_fan_thermal_trigger_offset(fans[CONF_THERMAL_TRIGGER_OFFSET]))
+        cg.add(hub.set_fan_thermal_ramp_span(fans[CONF_THERMAL_RAMP_SPAN]))
+        cg.add(hub.set_fan_dehum_trigger_offset(fans[CONF_DEHUM_TRIGGER_OFFSET]))
+        cg.add(hub.set_fan_dehum_ramp_span(fans[CONF_DEHUM_RAMP_SPAN]))
+        cg.add(hub.set_fan_min_ramp_pct(fans[CONF_MIN_RAMP_PCT]))
+        cg.add(hub.set_fan_humidifier_assist_pct(fans[CONF_HUMIDIFIER_ASSIST_PCT]))
+        cg.add(hub.set_fan_humidifier_overrun_s(fans[CONF_HUMIDIFIER_OVERRUN]))
 
     if default_profile := config.get(CONF_DEFAULT_PROFILE):
         cg.add(hub.set_default_profile(default_profile))

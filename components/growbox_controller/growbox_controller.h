@@ -115,6 +115,15 @@ class GrowBoxController : public Component {
   void set_water_default_max_daily_cap(float v) { config_.watering.default_max_daily_ml = v; }
   void set_water_default_pump_flow_rate(float v) { config_.watering.default_pump_flow_rate_ml_s = v; }
 
+  // Fan config setters
+  void set_fan_thermal_trigger_offset(float v) { config_.fans.thermal_trigger_offset_c = v; }
+  void set_fan_thermal_ramp_span(float v) { config_.fans.thermal_ramp_span_c = v; }
+  void set_fan_dehum_trigger_offset(float v) { config_.fans.dehum_trigger_offset_kpa = v; }
+  void set_fan_dehum_ramp_span(float v) { config_.fans.dehum_ramp_span_kpa = v; }
+  void set_fan_min_ramp_pct(int v) { config_.fans.min_ramp_pct = v; }
+  void set_fan_humidifier_assist_pct(int v) { config_.fans.humidifier_assist_pct = v; }
+  void set_fan_humidifier_overrun_s(uint32_t s) { config_.fans.humidifier_overrun_s = s; }
+
   // Profile preset registration
   void add_profile(const std::string &name, float photoperiod_h, float temp_day_c, float temp_night_c,
                    float target_vpd_kpa, float circ_day_pct, float circ_night_pct, float exhaust_base_pct,
