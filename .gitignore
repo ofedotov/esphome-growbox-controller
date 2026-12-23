@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.esphome/
+.pio/
+build/
+*.o
+.DS_Store

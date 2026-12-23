@@ -1,0 +1,495 @@
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+#include "control_engine.h"
+
+using namespace growbox;
+
+namespace {
+
+int g_tests = 0;
+
+void advance_s(ControlEngine &eng, uint32_t seconds) {
+  for (uint32_t i = 0; i < seconds; ++i) {
+    auto cmds = eng.tick_1s();
+    if (cmds.set_pump_off && eng.pump_state()) {
+      eng.on_pump_state_changed(false);
+    }
+  }
+}
+
+void apply_basic(ControlEngine &eng, const ActuatorCommands &cmds) {
+  if (cmds.set_pump_off && eng.pump_state()) eng.on_pump_state_changed(false);
+  else if (cmds.set_pump_on && !eng.pump_state()) eng.on_pump_state_changed(true);
+  if (cmds.has_lamp_cmd) eng.sync_lamp_state(cmds.lamp_on);
+  if (cmds.has_humidifier_cmd) eng.on_humidifier_state_changed(cmds.humidifier_on);
+  if (cmds.has_circ_fan_cmd) eng.sync_circ_fan_state(cmds.circ_fan_pct > 0, cmds.circ_fan_pct);
+  if (cmds.has_exhaust_fan_cmd) eng.sync_exhaust_fan_state(cmds.exhaust_fan_pct > 0, cmds.exhaust_fan_pct);
+}
+
+bool near(float a, float b, float eps = 1e-2f) { return std::fabs(a - b) <= eps; }
+
+void test_profiles_and_custom_switch() {
+  // Zero-preset boot starts in "Custom" with neutral physical defaults
+  ControlEngine zero;
+  zero.init();
+  assert(zero.profile_options().size() == 1u);
+  assert(zero.profile_options()[0] == "Custom");
+  assert(zero.current_profile_name() == "Custom");
+  assert(near(zero.get_setpoint(SetpointKey::PHOTOPERIOD_HOURS), 12.0f));
+  assert(near(zero.get_setpoint(SetpointKey::DAY_TARGET_TEMP), 22.0f));
+  assert(near(zero.get_setpoint(SetpointKey::NIGHT_TARGET_TEMP), 18.0f));
+  assert(near(zero.get_setpoint(SetpointKey::TARGET_VPD), 1.00f));
+  assert(near(zero.get_setpoint(SetpointKey::START_MOISTURE), 30.0f));
+  assert(near(zero.get_setpoint(SetpointKey::TARGET_MOISTURE), 45.0f));
+
+  // Widened physical bounds accommodate cold stratification, dry, and wet regimes
+  zero.set_setpoint(SetpointKey::DAY_TARGET_TEMP, 6.0f);
+  zero.set_setpoint(SetpointKey::NIGHT_TARGET_TEMP, 6.0f);
+  zero.set_setpoint(SetpointKey::TARGET_VPD, 0.20f);
+  zero.set_setpoint(SetpointKey::START_MOISTURE, 10.0f);
+  zero.set_setpoint(SetpointKey::TARGET_MOISTURE, 85.0f);
+  assert(near(zero.get_setpoint(SetpointKey::DAY_TARGET_TEMP), 6.0f));
+  assert(near(zero.get_setpoint(SetpointKey::NIGHT_TARGET_TEMP), 6.0f));
+  assert(near(zero.get_setpoint(SetpointKey::TARGET_VPD), 0.20f));
+  assert(near(zero.get_setpoint(SetpointKey::START_MOISTURE), 10.0f));
+  assert(near(zero.get_setpoint(SetpointKey::TARGET_MOISTURE), 85.0f));
+  zero.set_setpoint(SetpointKey::TARGET_VPD, 2.50f);
+  assert(near(zero.get_setpoint(SetpointKey::TARGET_VPD), 2.50f));
+
+  // User-defined presets with explicit default_profile
+  EngineConfig cfg{};
+  cfg.profiles = {
+      {"Preset A", 16.0f, 26.5f, 24.0f, 0.75f, 30.0f, 15.0f, 0.0f, 35.0f, 50.0f},
+      {"Preset B", 14.0f, 23.0f, 19.5f, 1.00f, 55.0f, 30.0f, 10.0f, 28.0f, 44.0f},
+      {"Cold Stratification", 8.0f, 6.0f, 5.0f, 0.25f, 20.0f, 10.0f, 0.0f, 60.0f, 80.0f},
+  };
+  cfg.default_profile = "Preset B";
+
+  ControlEngine eng;
+  eng.init(cfg);
+  assert(eng.current_profile_name() == "Preset B");
+  assert(near(eng.get_setpoint(SetpointKey::DAY_TARGET_TEMP), 23.0f));
+  assert(near(eng.get_setpoint(SetpointKey::START_MOISTURE), 28.0f));
+
+  assert(eng.select_profile("Preset A"));
+  assert(eng.current_profile_name() == "Preset A");
+  assert(near(eng.get_setpoint(SetpointKey::DAY_TARGET_TEMP), 26.5f));
+  assert(near(eng.get_setpoint(SetpointKey::TARGET_VPD), 0.75f));
+
+  // Changing a profile-linked setpoint switches to Custom
+  eng.set_setpoint(SetpointKey::TARGET_VPD, 0.85f);
+  assert(eng.current_profile_name() == "Custom");
+
+  // Selecting an unknown profile returns false and leaves state untouched
+  assert(!eng.select_profile("Does Not Exist"));
+  assert(eng.current_profile_name() == "Custom");
+
+  // Changing non-profile parameter preserves active preset
+  assert(eng.select_profile("Cold Stratification"));
+  assert(near(eng.get_setpoint(SetpointKey::DAY_TARGET_TEMP), 6.0f));
+  assert(near(eng.get_setpoint(SetpointKey::TARGET_MOISTURE), 80.0f));
+  eng.set_setpoint(SetpointKey::MAX_DAILY_CAP, 900.0f);
+  assert(eng.current_profile_name() == "Cold Stratification");
+  ++g_tests;
+}
+
+void test_heating_tpi_integral_and_feedforward() {
+  EngineConfig cfg{};
+  cfg.heating.overheat_trip_c = 29.0f;
+  cfg.heating.overheat_resume_c = 28.5f;
+  ControlEngine eng;
+  eng.init(cfg);
+  eng.set_auto_mode(SwitchKey::AUTO_HEATING, true);
+  eng.set_setpoint(SetpointKey::DAY_TARGET_TEMP, 23.5f);
+  eng.set_setpoint(SetpointKey::DAY_START_HOUR, 7.0f);
+  eng.set_setpoint(SetpointKey::PHOTOPERIOD_HOURS, 16.0f);
+
+  TimeSample day{true, 10, 0, 2026, 12, 22};
+
+  // Steady-state error without external temp: integral builds smoothly
+  eng.on_soil_temp(22.5f);  // err = +1.0 -> p = 0.30
+  auto c1 = eng.tick_control(day);
+  assert(c1.has_heat_cmd);
+  assert(c1.heat_duty > 0.30f && c1.heat_duty < 0.32f);
+  float i1 = eng.heat_integral();
+  assert(i1 > 0.0f);
+
+  // Run 40 more ticks (10 min): integral grows and stays clamped <= 0.35
+  for (int i = 0; i < 40; ++i) {
+    advance_s(eng, 15);
+    eng.on_soil_temp(22.5f);
+    c1 = eng.tick_control(day);
+  }
+  assert(eng.heat_integral() > i1);
+  assert(eng.heat_integral() <= 0.35f + 1e-4f);
+  float duty_no_ext = c1.heat_duty;
+
+  // Cold external temperature adds feedforward (coef_ext * (23.5 - 3.5) = 0.40)
+  eng.on_external_temp(3.5f);
+  auto c2 = eng.tick_control(day);
+  assert(c2.heat_duty > duty_no_ext + 0.25f);
+  assert(eng.telemetry().external_temp_active);
+
+  // External temp goes stale after > 45 min (2700 s) -> drops cleanly to internal-only
+  advance_s(eng, 2705);
+  eng.on_soil_temp(22.5f);
+  auto c3 = eng.tick_control(day);
+  assert(!eng.telemetry().external_temp_active);
+  assert(c3.heat_duty < c2.heat_duty);
+  assert(near(c3.heat_duty, duty_no_ext, 0.35f));
+
+  // Soil temp stale -> falls back to air temp
+  advance_s(eng, 1505);
+  eng.on_air_temp(21.5f);  // err = 2.0
+  auto c4 = eng.tick_control(day);
+  assert(c4.heat_duty >= 0.60f);
+
+  // Overheat cutoff hysteresis (trip >= 29.0, stay off at 28.7, resume <= 28.5)
+  eng.on_soil_temp(29.1f);
+  auto c5 = eng.tick_control(day);
+  assert(c5.heat_duty == 0.0f);
+  assert(eng.telemetry().overheat_active);
+  assert(near(eng.heat_integral(), 0.0f));
+
+  eng.on_soil_temp(28.7f);
+  auto c6 = eng.tick_control(day);
+  assert(c6.heat_duty == 0.0f);
+  assert(eng.telemetry().overheat_active);
+
+  eng.on_soil_temp(22.0f);
+  auto c7 = eng.tick_control(day);
+  assert(!eng.telemetry().overheat_active);
+  assert(c7.heat_duty > 0.30f);
+
+  // Turning auto heating off clears duty and integral
+  eng.set_auto_mode(SwitchKey::AUTO_HEATING, false);
+  assert(near(eng.heat_integral(), 0.0f));
+  assert(near(eng.telemetry().heat_duty_pct, 0.0f));
+  ++g_tests;
+}
+
+void test_anti_windup_saturation() {
+  ControlEngine eng;
+  eng.init();
+  eng.set_auto_mode(SwitchKey::AUTO_HEATING, true);
+  eng.set_setpoint(SetpointKey::DAY_TARGET_TEMP, 28.0f);
+  TimeSample day{true, 12, 0, 2026, 12, 22};
+
+  // Large positive error saturates P=0.30*10=3.0 -> >= 1.0 -> integral must NOT wind up
+  for (int i = 0; i < 20; ++i) {
+    advance_s(eng, 15);
+    eng.on_soil_temp(18.0f);
+    auto c = eng.tick_control(day);
+    assert(near(c.heat_duty, 1.0f));
+  }
+  assert(near(eng.heat_integral(), 0.0f));
+
+  // Negative error saturates low at 0.0 -> integral must NOT wind up negative
+  eng.set_setpoint(SetpointKey::DAY_TARGET_TEMP, 18.0f);
+  for (int i = 0; i < 20; ++i) {
+    advance_s(eng, 15);
+    eng.on_soil_temp(24.0f);
+    auto c = eng.tick_control(day);
+    assert(near(c.heat_duty, 0.0f));
+  }
+  assert(near(eng.heat_integral(), 0.0f));
+  ++g_tests;
+}
+
+void test_humidifier_vpd_and_pzem_lockout() {
+  ControlEngine eng;
+  eng.init();
+  eng.set_auto_mode(SwitchKey::AUTO_HUMIDIFIER, true);
+  eng.set_setpoint(SetpointKey::TARGET_VPD, 0.95f);
+
+  // At T=25 °C, RH=50%, VPD ~= 1.58 kPa > 0.95 + 0.08 -> turn ON
+  eng.on_air_temp(25.0f);
+  eng.on_air_humidity(50.0f);
+  auto c1 = eng.tick_control();
+  assert(c1.has_humidifier_cmd && c1.humidifier_on);
+  apply_basic(eng, c1);
+  assert(eng.humidifier_state());
+
+  // Inside 90 s holdoff: must NOT toggle OFF even if VPD drops
+  advance_s(eng, 30);
+  eng.on_air_temp(25.0f);
+  eng.on_air_humidity(85.0f);
+  auto c2 = eng.tick_control();
+  assert(!c2.has_humidifier_cmd);
+
+  // PZEM reading during settle time (< 25 s) is ignored; after 25 s it classifies
+  auto p0 = eng.on_humidifier_power(19.5f);  // 30 s elapsed since turn_on
+  assert(!p0.has_humidifier_cmd);
+  assert(eng.format_humidifier_tanks() == "2/2 OK");
+  assert(!eng.telemetry().humidifier_empty);
+
+  eng.on_humidifier_power(9.5f);
+  assert(eng.format_humidifier_tanks() == "1/2 Empty");
+  assert(eng.telemetry().humidifier_empty);
+  assert(!eng.telemetry().humidifier_lockout);
+
+  // Single < 4.5 W reading must NOT lock out yet
+  advance_s(eng, 10);
+  auto p1 = eng.on_humidifier_power(2.0f);
+  assert(!p1.has_humidifier_cmd);
+  assert(eng.format_humidifier_tanks() == "2/2 Empty");
+  assert(!eng.telemetry().humidifier_lockout);
+
+  // Second consecutive settled < 4.5 W reading -> shutoff + independent humidifier lockout
+  advance_s(eng, 10);
+  auto p2 = eng.on_humidifier_power(1.8f);
+  assert(p2.has_humidifier_cmd && !p2.humidifier_on);
+  apply_basic(eng, p2);
+  assert(eng.telemetry().humidifier_lockout);
+  assert(!eng.telemetry().watering_lockout);
+
+  // Stays locked out even if VPD is high again after holdoff
+  advance_s(eng, 100);
+  eng.on_air_temp(25.0f);
+  eng.on_air_humidity(40.0f);
+  auto c3 = eng.tick_control();
+  assert(!c3.has_humidifier_cmd || !c3.humidifier_on);
+
+  // Toggle Auto Humidifier OFF -> ON clears lockout
+  eng.set_auto_mode(SwitchKey::AUTO_HUMIDIFIER, false);
+  eng.set_auto_mode(SwitchKey::AUTO_HUMIDIFIER, true);
+  assert(!eng.telemetry().humidifier_lockout);
+  auto c4 = eng.tick_control();
+  assert(c4.has_humidifier_cmd && c4.humidifier_on);
+  apply_basic(eng, c4);
+
+  // Trigger lockout again, verify Clear Lockout button clears it
+  advance_s(eng, 30);
+  eng.on_humidifier_power(1.0f);
+  advance_s(eng, 10);
+  auto p3 = eng.on_humidifier_power(1.0f);
+  apply_basic(eng, p3);
+  assert(eng.telemetry().humidifier_lockout);
+  eng.handle_button(ButtonKey::CLEAR_LOCKOUT);
+  assert(!eng.telemetry().humidifier_lockout);
+  ++g_tests;
+}
+
+void test_photoperiod_clock_and_fans() {
+  ControlEngine eng;
+  eng.init();
+  eng.set_auto_mode(SwitchKey::AUTO_PHOTOPERIOD, true);
+  eng.set_auto_mode(SwitchKey::AUTO_FANS, true);
+  eng.set_setpoint(SetpointKey::DAY_START_HOUR, 7.0f);
+  eng.set_setpoint(SetpointKey::PHOTOPERIOD_HOURS, 16.0f);
+  eng.set_setpoint(SetpointKey::CIRCULATION_DAY_SPEED, 60.0f);
+  eng.set_setpoint(SetpointKey::CIRCULATION_NIGHT_SPEED, 25.0f);
+  eng.set_setpoint(SetpointKey::EXHAUST_BASE_SPEED, 10.0f);
+  eng.set_setpoint(SetpointKey::DAY_TARGET_TEMP, 23.0f);
+  eng.set_setpoint(SetpointKey::TARGET_VPD, 1.00f);
+
+  // Daytime at 10:00
+  auto c1 = eng.tick_control({true, 10, 0, 2026, 12, 22});
+  assert(c1.has_lamp_cmd && c1.lamp_on);
+  assert(c1.has_circ_fan_cmd && c1.circ_fan_pct == 60);
+  assert(c1.has_exhaust_fan_cmd && c1.exhaust_fan_pct == 10);
+  apply_basic(eng, c1);
+
+  // Over-temperature drives exhaust fan up
+  eng.on_soil_temp(27.5f);  // 4.5 C above target -> over_t = 3.0 -> 100%
+  auto c2 = eng.tick_control({true, 10, 5, 2026, 12, 22});
+  assert(c2.has_exhaust_fan_cmd && c2.exhaust_fan_pct == 100);
+  apply_basic(eng, c2);
+
+  // Return to nominal conditions so exhaust drops back to base 10%
+  eng.on_soil_temp(23.0f);
+  eng.on_air_temp(23.0f);
+  eng.on_air_humidity(65.0f);  // VPD ~= 0.98 kPa
+  auto c_norm = eng.tick_control({true, 10, 8, 2026, 12, 22});
+  assert(c_norm.has_exhaust_fan_cmd && c_norm.exhaust_fan_pct == 10);
+  apply_basic(eng, c_norm);
+
+  // Excess humidity (low VPD) drives exhaust when humidifier is OFF
+  eng.on_air_humidity(92.0f);  // VPD ~= 0.22 kPa << 0.75 -> high dehum exhaust
+  auto c3 = eng.tick_control({true, 10, 10, 2026, 12, 22});
+  assert(c3.has_exhaust_fan_cmd && c3.exhaust_fan_pct > 70);
+  apply_basic(eng, c3);
+
+  // Nighttime at 02:00 turns lamp OFF and drops circ fan to night speed
+  eng.on_air_humidity(65.0f);
+  auto c4 = eng.tick_control({true, 2, 0, 2026, 12, 23});
+  assert(c4.has_lamp_cmd && !c4.lamp_on);
+  assert(c4.has_circ_fan_cmd && c4.circ_fan_pct == 25);
+  apply_basic(eng, c4);
+
+  // Idempotent enforcement: manual lamp toggle while Auto Photoperiod is ON gets corrected next tick
+  eng.sync_lamp_state(true);
+  auto c5 = eng.tick_control({true, 2, 1, 2026, 12, 23});
+  assert(c5.has_lamp_cmd && !c5.lamp_on);
+  ++g_tests;
+}
+
+void test_watering_guards_and_lockout() {
+  ControlEngine eng;
+  eng.init();
+  eng.set_auto_mode(SwitchKey::AUTO_WATERING, true);
+  eng.set_auto_mode(SwitchKey::DAYTIME_ONLY_WATERING, true);
+  eng.set_setpoint(SetpointKey::START_MOISTURE, 30.0f);
+  eng.set_setpoint(SetpointKey::TARGET_MOISTURE, 44.0f);
+  eng.set_setpoint(SetpointKey::PULSE_DURATION, 4.0f);
+  eng.set_setpoint(SetpointKey::SOAK_COOLDOWN, 45.0f);
+  eng.set_setpoint(SetpointKey::PUMP_FLOW_RATE, 25.0f);
+  eng.set_setpoint(SetpointKey::MAX_DAILY_CAP, 600.0f);
+
+  TimeSample day{true, 12, 0, 2026, 12, 22};
+  TimeSample night{true, 2, 0, 2026, 12, 22};
+
+  // Guard 1: boot stabilize (< 90 s)
+  eng.on_soil_moisture(25.0f);
+  assert(!eng.tick_control(day).set_pump_on);
+  assert(eng.format_watering_status().find("Boot Stabilizing") == 0);
+
+  // Guard 2: probe in air (< 5%)
+  advance_s(eng, 95);
+  eng.on_soil_moisture(2.0f);
+  assert(!eng.tick_control(day).set_pump_on);
+  assert(eng.format_watering_status().find("Probe in Air") != std::string::npos);
+
+  // Guard 3: daytime-only pauses night watering >= 18%, but emergency < 18% bypasses
+  eng.on_soil_moisture(25.0f);
+  assert(!eng.tick_control(night).set_pump_on);
+  eng.on_soil_moisture(16.0f);
+  auto cem = eng.tick_control(night);
+  assert(cem.set_pump_on);
+  apply_basic(eng, cem);
+  advance_s(eng, 4);  // watchdog turns off after 4 s (100 mL pumped)
+  assert(!eng.pump_state());
+  assert(near(eng.telemetry().daily_pumped_ml, 100.0f));
+
+  // Guard 4: soak cooldown blocks immediate re-pulse
+  eng.on_soil_moisture(16.5f);
+  assert(!eng.tick_control(day).set_pump_on);
+  assert(eng.telemetry().soak_remaining_min > 40.0f);
+
+  // Guard 5: 3 unresponsive pulses -> Watering Lockout
+  advance_s(eng, 45 * 60 + 5);
+  eng.on_soil_moisture(16.5f);  // < 16 + 2 -> pulse #2
+  auto p2 = eng.tick_control(day);
+  assert(p2.set_pump_on);
+  apply_basic(eng, p2);
+  advance_s(eng, 4);
+
+  advance_s(eng, 45 * 60 + 5);
+  eng.on_soil_moisture(17.0f);  // < 16 + 2 -> pulse #3
+  auto p3 = eng.tick_control(day);
+  assert(p3.set_pump_on);
+  apply_basic(eng, p3);
+  advance_s(eng, 4);
+
+  advance_s(eng, 45 * 60 + 5);
+  eng.on_soil_moisture(17.0f);  // 3rd failed rise -> LOCKOUT
+  auto p4 = eng.tick_control(day);
+  assert(!p4.set_pump_on);
+  assert(eng.telemetry().watering_lockout);
+  assert(eng.telemetry().fault_lockout);
+
+  // Clear lockout, verify priming does NOT add to daily volume
+  eng.handle_button(ButtonKey::CLEAR_LOCKOUT);
+  assert(!eng.telemetry().watering_lockout);
+  float before_ml = eng.telemetry().daily_pumped_ml;
+  auto pr = eng.handle_button(ButtonKey::PRIME_TUBING);
+  assert(pr.set_pump_on);
+  apply_basic(eng, pr);
+  advance_s(eng, 10);
+  assert(!eng.pump_state());
+  assert(near(eng.telemetry().daily_pumped_ml, before_ml));
+
+  // Verify midnight reset
+  eng.on_midnight();
+  assert(near(eng.telemetry().daily_pumped_ml, 0.0f));
+  assert(eng.telemetry().total_pumped_ml >= 299.0f);
+  ++g_tests;
+}
+
+void test_persistence_roundtrip_and_invalid_header() {
+  EngineConfig cfg{};
+  cfg.profiles = {
+      {"Preset A", 16.0f, 23.5f, 20.0f, 0.95f, 50.0f, 30.0f, 0.0f, 30.0f, 44.0f},
+      {"Preset B", 16.0f, 23.0f, 19.0f, 1.10f, 65.0f, 35.0f, 15.0f, 28.0f, 44.0f},
+  };
+  cfg.default_profile = "Preset A";
+
+  ControlEngine eng;
+  eng.init(cfg);
+  assert(eng.select_profile("Preset B"));
+  eng.set_auto_mode(SwitchKey::AUTO_HEATING, true);
+  eng.set_setpoint(SetpointKey::MAX_DAILY_CAP, 1200.0f);
+  auto saved = eng.save_state();
+
+  // Corrupted magic rejected
+  PersistedState bad = saved;
+  bad.magic = 0x12345678u;
+  ControlEngine eng2;
+  eng2.init(cfg);
+  assert(!eng2.load_state(bad));
+  assert(eng2.current_profile_name() == "Preset A");
+
+  // Valid roundtrip restores profile, auto flags, and setpoints
+  assert(eng2.load_state(saved));
+  assert(eng2.current_profile_name() == "Preset B");
+  assert(eng2.get_auto_mode(SwitchKey::AUTO_HEATING));
+  assert(near(eng2.get_setpoint(SetpointKey::MAX_DAILY_CAP), 1200.0f));
+
+  // Loading state into zero-preset engine falls back cleanly to "Custom"
+  ControlEngine eng_zero;
+  eng_zero.init();
+  assert(eng_zero.load_state(saved));
+  assert(eng_zero.current_profile_name() == "Custom");
+  assert(eng_zero.get_auto_mode(SwitchKey::AUTO_HEATING));
+  assert(near(eng_zero.get_setpoint(SetpointKey::DAY_TARGET_TEMP), 23.0f));
+
+  // Reflash with modified preset values switches restored state to "Custom"
+  EngineConfig cfg_mod = cfg;
+  cfg_mod.profiles[1].temp_day_c = 25.0f;
+  ControlEngine eng_mod;
+  eng_mod.init(cfg_mod);
+  assert(eng_mod.load_state(saved));
+  assert(eng_mod.current_profile_name() == "Custom");
+  assert(near(eng_mod.get_setpoint(SetpointKey::DAY_TARGET_TEMP), 23.0f));
+  ++g_tests;
+}
+
+void test_configurable_watering_defaults_and_60s_pulse() {
+  EngineConfig cfg{};
+  cfg.watering.default_pulse_duration_s = 12.0f;
+  cfg.watering.default_soak_cooldown_min = 60.0f;
+  cfg.watering.default_max_daily_ml = 600.0f;
+  cfg.watering.default_pump_flow_rate_ml_s = 26.5f;
+
+  ControlEngine eng;
+  eng.init(cfg);
+  assert(near(eng.get_setpoint(SetpointKey::PULSE_DURATION), 12.0f));
+  assert(near(eng.get_setpoint(SetpointKey::SOAK_COOLDOWN), 60.0f));
+  assert(near(eng.get_setpoint(SetpointKey::MAX_DAILY_CAP), 600.0f));
+  assert(near(eng.get_setpoint(SetpointKey::PUMP_FLOW_RATE), 26.5f));
+
+  // Sub-irrigation trays support up to 60 s pulse duration (clamped at max_pulse_duration_s)
+  eng.set_setpoint(SetpointKey::PULSE_DURATION, 55.0f);
+  assert(near(eng.get_setpoint(SetpointKey::PULSE_DURATION), 55.0f));
+  eng.set_setpoint(SetpointKey::PULSE_DURATION, 75.0f);
+  assert(near(eng.get_setpoint(SetpointKey::PULSE_DURATION), 60.0f));
+  ++g_tests;
+}
+
+}  // namespace
+
+int main() {
+  test_profiles_and_custom_switch();
+  test_heating_tpi_integral_and_feedforward();
+  test_anti_windup_saturation();
+  test_humidifier_vpd_and_pzem_lockout();
+  test_photoperiod_clock_and_fans();
+  test_watering_guards_and_lockout();
+  test_persistence_roundtrip_and_invalid_header();
+  test_configurable_watering_defaults_and_60s_pulse();
+  std::printf("PASS: %d/8 control_engine test groups passed.\n", g_tests);
+  return 0;
+}

@@ -1,0 +1,376 @@
+# Full 6-Channel Autonomous GrowBox Controller Example
+# Works independently of Home Assistant (accepts only optional outdoor temperature for heating feedforward).
+
+substitutions:
+  device_name: growbox-controller
+  friendly_name: "GrowBox Controller"
+  soil_sensor_mac: "AA:BB:CC:DD:EE:FF"
+
+external_components:
+  - source: github://ofedotov/esphome-growbox-controller@main
+    components: [growbox_controller]
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+  variant: esp32
+  framework:
+    type: esp-idf
+
+preferences:
+  flash_write_interval: 5min
+
+logger:
+  level: INFO
+
+api:
+  reboot_timeout: 0s
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+  ap:
+    ssid: "GrowBox Fallback"
+    password: !secret wifi_password
+
+captive_portal:
+
+web_server:
+  port: 80
+  version: 3
+  local: true
+  include_internal: true
+  ota: false
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: "Europe/Kyiv"
+
+uart:
+  id: bus_pzem
+  tx_pin: GPIO17
+  rx_pin:
+    number: GPIO16
+    mode:
+      input: true
+      pullup: true
+  baud_rate: 9600
+
+modbus:
+  id: modbus_pzem
+  uart_id: bus_pzem
+
+esp32_ble_tracker:
+
+output:
+  - platform: gpio
+    id: onboard_led_out
+    pin:
+      number: GPIO2
+      ignore_strapping_warning: true
+
+  - platform: ledc
+    id: out_circ_fan
+    pin: GPIO27
+    frequency: 500Hz
+    min_power: 0.22
+    zero_means_zero: true
+
+  - platform: ledc
+    id: out_exhaust_fan
+    pin: GPIO14
+    frequency: 500Hz
+    min_power: 0.25
+    zero_means_zero: true
+
+  - platform: slow_pwm
+    id: ssr_heat_pwm
+    pin: GPIO25
+    period: 60s
+
+fan:
+  - platform: speed
+    id: fan_circulation
+    name: "Circulation Fan"
+    output: out_circ_fan
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  - platform: speed
+    id: fan_exhaust
+    name: "Exhaust Fan"
+    output: out_exhaust_fan
+    restore_mode: RESTORE_DEFAULT_OFF
+
+switch:
+  - platform: gpio
+    id: pump_gpio
+    name: "Pump"
+    pin: GPIO26
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: lamp_relay
+    name: "Lamp"
+    pin:
+      number: GPIO33
+      mode:
+        output: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  - platform: gpio
+    id: humidifier_relay
+    name: "Humidifiers"
+    pin: GPIO32
+    restore_mode: ALWAYS_OFF
+
+  - platform: growbox_controller
+    growbox_controller_id: growbox_ctrl
+    auto_photoperiod:
+      name: "Auto Photoperiod"
+    auto_heating:
+      name: "Auto Heating SSR"
+    auto_humidifier:
+      name: "Auto Humidifier VPD"
+    auto_fans:
+      name: "Auto Fans"
+    auto_watering:
+      name: "Auto Watering"
+    daytime_only_watering:
+      name: "Water Daytime Only"
+
+sensor:
+  - platform: xiaomi_hhccjcy01
+    mac_address: "${soil_sensor_mac}"
+    moisture:
+      id: soil_moisture
+      name: "Soil Moisture"
+      internal: true
+    temperature:
+      id: soil_temp
+      name: "Soil Temperature"
+      internal: true
+    illuminance:
+      id: ambient_lux
+      name: "Illuminance"
+      internal: true
+
+  - platform: dht
+    model: AM2301
+    pin:
+      number: GPIO4
+      mode:
+        input: true
+        pullup: true
+    temperature:
+      id: box_air_temp
+      name: "Air Temperature"
+    humidity:
+      id: box_air_rh
+      name: "Air Humidity"
+    update_interval: 15s
+
+  - platform: pzemac
+    modbus_id: modbus_pzem
+    address: 0xF8
+    current:
+      name: "Humidifier Current"
+      accuracy_decimals: 3
+    power:
+      id: pzem_humid_power
+      name: "Humidifier Power"
+      accuracy_decimals: 1
+    voltage:
+      name: "Mains Voltage"
+      accuracy_decimals: 1
+    update_interval: 10s
+
+  # Optional external outdoor/balcony weather temperature for heating feedforward only.
+  - platform: homeassistant
+    id: external_weather_temp
+    entity_id: sensor.outdoor_temperature
+    internal: true
+
+  - platform: growbox_controller
+    growbox_controller_id: growbox_ctrl
+    air_vpd:
+      name: "Air VPD"
+    heat_duty:
+      name: "Heat Mat SSR Duty"
+    daily_pumped:
+      name: "Daily Pumped"
+    total_pumped:
+      name: "Total Pumped"
+    soak_remaining:
+      name: "Soak Remaining"
+    soil_signal_age:
+      name: "Soil Signal Age"
+    external_temp_age:
+      name: "External Temp Age"
+    target_temperature:
+      name: "Target Temperature"
+
+binary_sensor:
+  - platform: growbox_controller
+    growbox_controller_id: growbox_ctrl
+    fault_lockout:
+      name: "Fault Lockout"
+    watering_lockout:
+      name: "Watering Lockout"
+    humidifier_lockout:
+      name: "Humidifier Lockout"
+    humidifier_empty:
+      name: "Humidifier Empty"
+    is_day:
+      name: "Is Day"
+    overheat_active:
+      name: "Overheat Active"
+    external_temp_active:
+      name: "External Temp Active"
+
+text_sensor:
+  - platform: growbox_controller
+    growbox_controller_id: growbox_ctrl
+    watering_status:
+      name: "Watering Status"
+    humidifier_tanks:
+      name: "Humidifier Tanks"
+
+select:
+  - platform: growbox_controller
+    growbox_controller_id: growbox_ctrl
+    profile:
+      name: "Climate Profile"
+
+number:
+  - platform: growbox_controller
+    growbox_controller_id: growbox_ctrl
+    day_start_hour:
+      name: "Day Start Hour"
+    photoperiod_hours:
+      name: "Photoperiod Hours"
+    day_target_temp:
+      name: "Day Target Temp"
+    night_target_temp:
+      name: "Night Target Temp"
+    target_vpd:
+      name: "Target VPD"
+    circulation_day_speed:
+      name: "Circulation Day Speed"
+    circulation_night_speed:
+      name: "Circulation Night Speed"
+    exhaust_base_speed:
+      name: "Exhaust Base Speed"
+    start_moisture:
+      name: "Start Moisture"
+    target_moisture:
+      name: "Target Moisture"
+    pulse_duration:
+      name: "Pulse Duration"
+    soak_cooldown:
+      name: "Soak Cooldown"
+    max_daily_cap:
+      name: "Max Daily Cap"
+    pump_flow_rate:
+      name: "Pump Flow Rate"
+
+button:
+  - platform: growbox_controller
+    growbox_controller_id: growbox_ctrl
+    manual_pulse:
+      name: "Manual Pulse"
+    emergency_stop:
+      name: "Emergency Stop"
+    clear_lockout:
+      name: "Clear Lockout"
+    prime_tubing:
+      name: "Prime Tubing"
+    reset_daily_volume:
+      name: "Reset Daily Volume"
+
+growbox_controller:
+  id: growbox_ctrl
+  control_interval: 15s
+  time_id: sntp_time
+  soil_moisture_id: soil_moisture
+  soil_temperature_id: soil_temp
+  illuminance_id: ambient_lux
+  air_temperature_id: box_air_temp
+  air_humidity_id: box_air_rh
+  external_temperature_id: external_weather_temp
+  humidifier_power_id: pzem_humid_power
+  pump_switch_id: pump_gpio
+  lamp_switch_id: lamp_relay
+  humidifier_switch_id: humidifier_relay
+  heat_output_id: ssr_heat_pwm
+  circulation_fan_id: fan_circulation
+  exhaust_fan_id: fan_exhaust
+  status_led_id: onboard_led_out
+  heating:
+    coef_int: 0.30
+    coef_ext: 0.02
+    ki_per_min: 0.015
+    integral_max: 0.35
+    overheat_trip: 35.0
+    overheat_resume: 34.0
+    external_temp_stale_timeout: 45min
+  humidifier:
+    vpd_on_offset: 0.08
+    vpd_off_offset: 0.07
+    min_holdoff: 90s
+    settle_time: 25s
+    power_ok_min: 15.0
+    power_empty_max: 4.5
+    empty_checks_for_lockout: 2
+  watering:
+    boot_stabilize: 90s
+    ble_stale_timeout: 30min
+    ble_fault_timeout: 45min
+    min_valid_moisture: 5.0
+    min_rise_pct: 2.0
+    max_unresponsive_pulses: 3
+    emergency_moisture: 18.0
+    default_pulse_duration: 12.0
+    default_soak_cooldown: 60.0
+    default_max_daily_cap: 600.0
+    default_pump_flow_rate: 25.0
+  # Optional user-defined climate presets (omit for "Custom" only).
+  default_profile: "Balanced"
+  profiles:
+    - name: "Warm / Humid"
+      photoperiod_h: 16.0
+      temp_day_c: 26.5
+      temp_night_c: 24.0
+      target_vpd_kpa: 0.75
+      circ_day_pct: 30.0
+      circ_night_pct: 15.0
+      exhaust_base_pct: 0.0
+      moisture_start_pct: 35.0
+      moisture_target_pct: 50.0
+    - name: "Balanced"
+      photoperiod_h: 14.0
+      temp_day_c: 22.5
+      temp_night_c: 19.0
+      target_vpd_kpa: 1.00
+      circ_day_pct: 50.0
+      circ_night_pct: 30.0
+      exhaust_base_pct: 10.0
+      moisture_start_pct: 30.0
+      moisture_target_pct: 45.0
+    - name: "Cool / Dry"
+      photoperiod_h: 12.0
+      temp_day_c: 18.0
+      temp_night_c: 14.5
+      target_vpd_kpa: 1.40
+      circ_day_pct: 60.0
+      circ_night_pct: 35.0
+      exhaust_base_pct: 25.0
+      moisture_start_pct: 20.0
+      moisture_target_pct: 35.0

@@ -1,0 +1,99 @@
+import esphome.codegen as cg
+from esphome.components import sensor
+import esphome.config_validation as cv
+from esphome.const import (
+    DEVICE_CLASS_TEMPERATURE,
+    DEVICE_CLASS_WATER,
+    ENTITY_CATEGORY_DIAGNOSTIC,
+    STATE_CLASS_MEASUREMENT,
+    STATE_CLASS_TOTAL,
+    STATE_CLASS_TOTAL_INCREASING,
+    UNIT_CELSIUS,
+    UNIT_MINUTE,
+    UNIT_PERCENT,
+)
+
+from . import CONF_GROWBOX_CONTROLLER_ID, GrowBoxController
+
+CONF_AIR_VPD = "air_vpd"
+CONF_HEAT_DUTY = "heat_duty"
+CONF_DAILY_PUMPED = "daily_pumped"
+CONF_TOTAL_PUMPED = "total_pumped"
+CONF_SOAK_REMAINING = "soak_remaining"
+CONF_SOIL_SIGNAL_AGE = "soil_signal_age"
+CONF_EXTERNAL_TEMP_AGE = "external_temp_age"
+CONF_TARGET_TEMPERATURE = "target_temperature"
+
+SENSOR_DEFS = [
+    (CONF_AIR_VPD, "set_air_vpd_sensor"),
+    (CONF_HEAT_DUTY, "set_heat_duty_sensor"),
+    (CONF_DAILY_PUMPED, "set_daily_pumped_sensor"),
+    (CONF_TOTAL_PUMPED, "set_total_pumped_sensor"),
+    (CONF_SOAK_REMAINING, "set_soak_remaining_sensor"),
+    (CONF_SOIL_SIGNAL_AGE, "set_soil_signal_age_sensor"),
+    (CONF_EXTERNAL_TEMP_AGE, "set_external_temp_age_sensor"),
+    (CONF_TARGET_TEMPERATURE, "set_target_temperature_sensor"),
+]
+
+CONFIG_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(CONF_GROWBOX_CONTROLLER_ID): cv.use_id(GrowBoxController),
+        cv.Optional(CONF_AIR_VPD): sensor.sensor_schema(
+            unit_of_measurement="kPa",
+            icon="mdi:water-sync",
+            accuracy_decimals=2,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+        cv.Optional(CONF_HEAT_DUTY): sensor.sensor_schema(
+            unit_of_measurement=UNIT_PERCENT,
+            icon="mdi:heating-coil",
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+        cv.Optional(CONF_DAILY_PUMPED): sensor.sensor_schema(
+            unit_of_measurement="mL",
+            icon="mdi:cup-water",
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_TOTAL,
+        ),
+        cv.Optional(CONF_TOTAL_PUMPED): sensor.sensor_schema(
+            unit_of_measurement="mL",
+            icon="mdi:water-circle",
+            device_class=DEVICE_CLASS_WATER,
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_TOTAL_INCREASING,
+        ),
+        cv.Optional(CONF_SOAK_REMAINING): sensor.sensor_schema(
+            unit_of_measurement=UNIT_MINUTE,
+            icon="mdi:timer-sand",
+            accuracy_decimals=1,
+        ),
+        cv.Optional(CONF_SOIL_SIGNAL_AGE): sensor.sensor_schema(
+            unit_of_measurement=UNIT_MINUTE,
+            icon="mdi:bluetooth-audio",
+            accuracy_decimals=1,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional(CONF_EXTERNAL_TEMP_AGE): sensor.sensor_schema(
+            unit_of_measurement=UNIT_MINUTE,
+            icon="mdi:weather-cloudy-clock",
+            accuracy_decimals=1,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional(CONF_TARGET_TEMPERATURE): sensor.sensor_schema(
+            unit_of_measurement=UNIT_CELSIUS,
+            icon="mdi:thermometer-check",
+            device_class=DEVICE_CLASS_TEMPERATURE,
+            accuracy_decimals=1,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+    }
+)
+
+
+async def to_code(config):
+    hub = await cg.get_variable(config[CONF_GROWBOX_CONTROLLER_ID])
+    for key, setter_name in SENSOR_DEFS:
+        if key in config:
+            sens = await sensor.new_sensor(config[key])
+            cg.add(getattr(hub, setter_name)(sens))

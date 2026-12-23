@@ -1,0 +1,91 @@
+# Minimal 2-Channel GrowBox Controller (Heating + Photoperiod Lamp Only)
+# Demonstrates optional channels: no pump, no fans, no humidifier, no PZEM, no external weather.
+
+external_components:
+  - source: github://ofedotov/esphome-growbox-controller@main
+    components: [growbox_controller]
+
+esphome:
+  name: growbox-mini
+  friendly_name: "GrowBox Mini"
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+api:
+  reboot_timeout: 0s
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: "UTC"
+
+i2c:
+  id: bus_i2c
+  sda: GPIO21
+  scl: GPIO22
+
+output:
+  - platform: slow_pwm
+    id: ssr_heat_pwm
+    pin: GPIO25
+    period: 60s
+
+switch:
+  - platform: gpio
+    id: lamp_relay
+    name: "Lamp"
+    pin: GPIO33
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  - platform: growbox_controller
+    growbox_controller_id: growbox_ctrl
+    auto_photoperiod:
+      name: "Auto Photoperiod"
+    auto_heating:
+      name: "Auto Heating"
+
+sensor:
+  - platform: sht3xd
+    i2c_id: bus_i2c
+    address: 0x44
+    temperature:
+      id: air_temp
+      name: "Air Temperature"
+    humidity:
+      id: air_rh
+      name: "Air Humidity"
+
+  - platform: growbox_controller
+    growbox_controller_id: growbox_ctrl
+    heat_duty:
+      name: "Heat Duty"
+    target_temperature:
+      name: "Target Temperature"
+
+number:
+  - platform: growbox_controller
+    growbox_controller_id: growbox_ctrl
+    day_start_hour:
+      name: "Day Start Hour"
+    photoperiod_hours:
+      name: "Photoperiod Hours"
+    day_target_temp:
+      name: "Day Target Temp"
+    night_target_temp:
+      name: "Night Target Temp"
+
+growbox_controller:
+  id: growbox_ctrl
+  time_id: sntp_time
+  air_temperature_id: air_temp
+  air_humidity_id: air_rh
+  lamp_switch_id: lamp_relay
+  heat_output_id: ssr_heat_pwm
