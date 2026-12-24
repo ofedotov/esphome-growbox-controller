@@ -169,6 +169,7 @@ void GrowBoxController::loop() {
     last_humid_hw_state_ = humidifier_switch_->state;
     auto cmds = engine_.on_humidifier_state_changed(last_humid_hw_state_);
     apply_commands(cmds);
+    publish_telemetry(false);
   }
 
   uint32_t now_ms = millis();
@@ -257,6 +258,9 @@ void GrowBoxController::apply_commands(const growbox::ActuatorCommands &cmds) {
 
   if (cmds.has_heat_cmd && heat_output_ != nullptr) {
     heat_output_->set_level(cmds.heat_duty);
+    if (cmds.heat_duty <= 0.0f) {
+      engine_.sync_heat_conducting(false);
+    }
   }
 
   if (cmds.has_humidifier_cmd && humidifier_switch_ != nullptr) {
@@ -329,6 +333,9 @@ void GrowBoxController::publish_telemetry(bool force) {
   }
   if (sensor_target_temperature_ != nullptr) {
     sensor_target_temperature_->publish_state(t.target_temperature_c);
+  }
+  if (sensor_humidifier_net_power_ != nullptr && t.humidifier_net_power_valid) {
+    sensor_humidifier_net_power_->publish_state(t.humidifier_net_power_w);
   }
 
   if (bin_fault_lockout_ != nullptr) bin_fault_lockout_->publish_state(t.fault_lockout);

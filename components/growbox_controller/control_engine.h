@@ -87,6 +87,8 @@ struct HumidifierConfig {
   float power_ok_min_w{15.0f};
   float power_empty_max_w{4.5f};
   uint8_t empty_checks_for_lockout{2u};
+  bool power_baseline_subtraction{false};
+  uint32_t co_load_settle_s{4u};
 };
 
 struct WateringConfig {
@@ -197,6 +199,8 @@ struct TelemetrySnapshot {
   bool soil_signal_age_valid{false};
   float external_temp_age_min{0.0f};
   bool external_temp_age_valid{false};
+  float humidifier_net_power_w{0.0f};
+  bool humidifier_net_power_valid{false};
 
   bool fault_lockout{false};
   bool watering_lockout{false};
@@ -239,7 +243,8 @@ class ControlEngine {
   // Actuator feedback (actual hardware state transitions)
   void on_pump_state_changed(bool on);
   ActuatorCommands on_humidifier_state_changed(bool on);
-  void sync_lamp_state(bool on) { lamp_state_ = on; }
+  void sync_lamp_state(bool on);
+  void sync_heat_conducting(bool conducting);
   void sync_circ_fan_state(bool on, int speed_pct) {
     circ_fan_on_ = on;
     circ_fan_pct_ = speed_pct;
@@ -277,6 +282,8 @@ class ControlEngine {
   bool pump_state() const { return pump_state_; }
   bool humidifier_state() const { return humidifier_state_; }
   bool lamp_state() const { return lamp_state_; }
+  bool heat_conducting() const { return heat_conducting_; }
+  bool resolve_power_baseline(float &out_baseline_w) const;
 
   static float compute_vpd_kpa(float temp_c, float rh_pct);
 
@@ -294,6 +301,8 @@ class ControlEngine {
   float effective_target_temp(bool day_win) const;
   int base_circulation_pct() const;
   bool is_humidifier_assist_active(bool humid_eff_on) const;
+  uint8_t power_bucket_index() const;
+  bool is_co_load_settled() const;
   bool resolve_day_window(const TimeSample &time_now);
   void update_heating(bool day_win, ActuatorCommands &cmds);
   void update_humidifier(float vpd_kpa, bool vpd_valid, ActuatorCommands &cmds);
@@ -361,8 +370,15 @@ class ControlEngine {
   uint32_t humid_overrun_until_sec_{0u};
   bool has_humid_overrun_{false};
 
-  // Lamp / fan mirrored states
+  // Lamp / heat / fan mirrored states & shared-meter baseline buckets
   bool lamp_state_{false};
+  bool heat_conducting_{false};
+  uint32_t last_co_load_change_sec_{0u};
+  bool has_co_load_change_{false};
+  float power_baseline_w_[4]{0.0f, 0.0f, 0.0f, 0.0f};
+  bool has_power_baseline_[4]{false, false, false, false};
+  float humidifier_net_power_w_{0.0f};
+  bool has_humidifier_net_power_{false};
   bool circ_fan_on_{false};
   int circ_fan_pct_{0};
   bool exhaust_fan_on_{false};

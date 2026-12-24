@@ -83,6 +83,15 @@ void ControlEngine::init(const EngineConfig &config) {
   has_humid_overrun_ = false;
 
   lamp_state_ = false;
+  heat_conducting_ = false;
+  last_co_load_change_sec_ = 0u;
+  has_co_load_change_ = false;
+  for (int i = 0; i < 4; ++i) {
+    power_baseline_w_[i] = 0.0f;
+    has_power_baseline_[i] = false;
+  }
+  humidifier_net_power_w_ = 0.0f;
+  has_humidifier_net_power_ = false;
   circ_fan_on_ = false;
   circ_fan_pct_ = 0;
   exhaust_fan_on_ = false;
@@ -425,10 +434,105 @@ void ControlEngine::on_external_temp(float temp_c) {
   has_external_temp_ = true;
 }
 
+uint8_t ControlEngine::power_bucket_index() const {
+  return static_cast<uint8_t>((lamp_state_ ? 2u : 0u) | (heat_conducting_ ? 1u : 0u));
+}
+
+bool ControlEngine::is_co_load_settled() const {
+  if (pump_state_) return false;
+  if (has_co_load_change_ && (mono_sec_ - last_co_load_change_sec_) < config_.humidifier.co_load_settle_s) {
+    return false;
+  }
+  return true;
+}
+
+bool ControlEngine::resolve_power_baseline(float &out_baseline_w) const {
+  uint8_t b = power_bucket_index();
+  if (has_power_baseline_[b]) {
+    out_baseline_w = power_baseline_w_[b];
+    return true;
+  }
+  if (b == 0u) {
+    out_baseline_w = 0.0f;
+    return true;
+  }
+  float idle = has_power_baseline_[0] ? power_baseline_w_[0] : 0.0f;
+  if (b == 3u && has_power_baseline_[2] && has_power_baseline_[1]) {
+    out_baseline_w = std::max(0.0f, power_baseline_w_[2] + power_baseline_w_[1] - idle);
+    return true;
+  }
+  if (b == 2u && has_power_baseline_[3] && has_power_baseline_[1]) {
+    out_baseline_w = std::max(0.0f, power_baseline_w_[3] - power_baseline_w_[1] + idle);
+    return true;
+  }
+  if (b == 1u && has_power_baseline_[3] && has_power_baseline_[2]) {
+    out_baseline_w = std::max(0.0f, power_baseline_w_[3] - power_baseline_w_[2] + idle);
+    return true;
+  }
+  return false;
+}
+
+void ControlEngine::sync_lamp_state(bool on) {
+  if (on != lamp_state_) {
+    lamp_state_ = on;
+    last_co_load_change_sec_ = mono_sec_;
+    has_co_load_change_ = true;
+  }
+}
+
+void ControlEngine::sync_heat_conducting(bool conducting) {
+  if (conducting != heat_conducting_) {
+    heat_conducting_ = conducting;
+    last_co_load_change_sec_ = mono_sec_;
+    has_co_load_change_ = true;
+  }
+}
+
 ActuatorCommands ControlEngine::on_humidifier_power(float watts) {
   ActuatorCommands cmds{};
   if (std::isnan(watts)) return cmds;
-  if (!humidifier_state_) return cmds;
+
+  float eval_watts = watts;
+  if (config_.humidifier.power_baseline_subtraction) {
+    if (!humidifier_state_) {
+      humidifier_net_power_w_ = 0.0f;
+      has_humidifier_net_power_ = true;
+      bool humid_off_settled =
+          !has_humid_overrun_ &&
+          (!has_humid_toggle_ || (mono_sec_ - last_humid_toggle_sec_) >= config_.humidifier.co_load_settle_s);
+      if (humid_off_settled && is_co_load_settled()) {
+        uint8_t b = power_bucket_index();
+        float clamped = std::max(0.0f, watts);
+        if (!has_power_baseline_[b]) {
+          power_baseline_w_[b] = clamped;
+          has_power_baseline_[b] = true;
+        } else {
+          power_baseline_w_[b] = 0.7f * power_baseline_w_[b] + 0.3f * clamped;
+        }
+      }
+      return cmds;
+    }
+
+    if (!is_co_load_settled()) {
+      return cmds;
+    }
+    float baseline_w = 0.0f;
+    if (!resolve_power_baseline(baseline_w)) {
+      return cmds;
+    }
+    eval_watts = std::max(0.0f, watts - baseline_w);
+    humidifier_net_power_w_ = eval_watts;
+    has_humidifier_net_power_ = true;
+  } else {
+    if (!humidifier_state_) {
+      humidifier_net_power_w_ = 0.0f;
+      has_humidifier_net_power_ = true;
+      return cmds;
+    }
+    eval_watts = std::max(0.0f, watts);
+    humidifier_net_power_w_ = eval_watts;
+    has_humidifier_net_power_ = true;
+  }
 
   // Wait for humidifier power draw to settle after relay/SSR turns ON
   if ((mono_sec_ - humid_on_since_sec_) < config_.humidifier.settle_time_s) {
@@ -438,11 +542,11 @@ ActuatorCommands ControlEngine::on_humidifier_power(float watts) {
   TankStatus prev_tank = static_cast<TankStatus>(state_.tank_status);
   TankStatus next_tank = TankStatus::OK_2_OF_2;
 
-  if (watts >= config_.humidifier.power_ok_min_w) {
+  if (eval_watts >= config_.humidifier.power_ok_min_w) {
     next_tank = TankStatus::OK_2_OF_2;
     consecutive_empty_checks_ = 0u;
     has_empty_check_ = false;
-  } else if (watts >= config_.humidifier.power_empty_max_w) {
+  } else if (eval_watts >= config_.humidifier.power_empty_max_w) {
     next_tank = TankStatus::EMPTY_1_OF_2;
     consecutive_empty_checks_ = 0u;
     has_empty_check_ = false;
@@ -476,6 +580,8 @@ ActuatorCommands ControlEngine::on_humidifier_power(float watts) {
 void ControlEngine::on_pump_state_changed(bool on) {
   if (on == pump_state_) return;
   pump_state_ = on;
+  last_co_load_change_sec_ = mono_sec_;
+  has_co_load_change_ = true;
   if (on) {
     pulse_started_sec_ = mono_sec_;
     if (pump_off_at_sec_ <= mono_sec_ || (pump_off_at_sec_ - mono_sec_) > config_.watering.max_pulse_duration_s) {
@@ -513,6 +619,10 @@ ActuatorCommands ControlEngine::on_humidifier_state_changed(bool on) {
     consecutive_empty_checks_ = 0u;
     has_empty_check_ = false;
     has_humid_overrun_ = false;
+  } else {
+    humidifier_net_power_w_ = 0.0f;
+  }
+  if (on) {
     if (has_auto_flag(SwitchKey::AUTO_CIRCULATION) && config_.fans.humidifier_assist_pct > 0) {
       int assist_pct = std::min(100, config_.fans.humidifier_assist_pct);
       int want_circ = std::max(base_circulation_pct(), assist_pct);
@@ -966,6 +1076,8 @@ TelemetrySnapshot ControlEngine::telemetry() const {
   t.external_temp_age_valid = has_external_temp_;
   t.external_temp_age_min =
       has_external_temp_ ? static_cast<float>(mono_sec_ - last_external_temp_sec_) / 60.0f : NAN;
+  t.humidifier_net_power_valid = has_humidifier_net_power_;
+  t.humidifier_net_power_w = has_humidifier_net_power_ ? humidifier_net_power_w_ : NAN;
 
   t.watering_lockout = (state_.flags & kFlagWateringLockout) != 0u;
   t.humidifier_lockout = (state_.flags & kFlagHumidifierLockout) != 0u;

@@ -535,6 +535,85 @@ void test_humidifier_blower_assist_and_overrun() {
   ++g_tests;
 }
 
+void test_shared_meter_power_baseline_subtraction() {
+  EngineConfig cfg{};
+  cfg.humidifier.power_baseline_subtraction = true;
+  cfg.humidifier.co_load_settle_s = 4u;
+  cfg.humidifier.settle_time_s = 25u;
+  cfg.humidifier.power_ok_min_w = 15.0f;
+  cfg.humidifier.power_empty_max_w = 4.5f;
+  cfg.humidifier.empty_checks_for_lockout = 2u;
+
+  ControlEngine eng;
+  eng.init(cfg);
+
+  // 1. Daytime boot: lamp turns ON (62 W), heater TPI cycles OFF -> ON (62 W -> 213 W) while humidifier is OFF
+  eng.sync_lamp_state(true);
+  advance_s(eng, 2u);
+  // Transitional sample at +2 s (< 4 s co_load_settle) is ignored
+  eng.on_humidifier_power(45.0f);
+  float base_w = 0.0f;
+  assert(!eng.resolve_power_baseline(base_w));
+
+  // Settled lamp-only sample at +5 s learns bucket (lamp=1, heat=0) = 62.0 W
+  advance_s(eng, 3u);
+  eng.on_humidifier_power(62.0f);
+  assert(eng.resolve_power_baseline(base_w) && near(base_w, 62.0f));
+  assert(eng.telemetry().humidifier_net_power_valid && near(eng.telemetry().humidifier_net_power_w, 0.0f));
+
+  // Heater SSR switches ON (+151 W -> 213.0 W total)
+  eng.sync_heat_conducting(true);
+  advance_s(eng, 5u);
+  eng.on_humidifier_power(213.0f);
+  assert(eng.resolve_power_baseline(base_w) && near(base_w, 213.0f));
+
+  // 2. Humidifiers turn ON (+19.9 W) while both lamp (62 W) and heater (151 W) are ON -> 232.9 W total
+  eng.on_humidifier_state_changed(true);
+  advance_s(eng, 26u);
+  auto c_ok1 = eng.on_humidifier_power(232.9f);
+  assert(!c_ok1.has_humidifier_cmd);
+  assert(eng.telemetry().tank_status == TankStatus::OK_2_OF_2);
+  assert(near(eng.telemetry().humidifier_net_power_w, 19.9f, 0.2f));
+
+  // Mid-humidification slow_pwm switches heater OFF (232.9 W -> transitional 140 W -> settled 81.9 W)
+  eng.sync_heat_conducting(false);
+  advance_s(eng, 2u);
+  auto c_trans = eng.on_humidifier_power(140.0f);  // ignored during 4 s settle
+  assert(!c_trans.has_humidifier_cmd);
+  advance_s(eng, 3u);
+  auto c_ok2 = eng.on_humidifier_power(81.9f);
+  assert(!c_ok2.has_humidifier_cmd);
+  assert(eng.telemetry().tank_status == TankStatus::OK_2_OF_2);
+  assert(near(eng.telemetry().humidifier_net_power_w, 19.9f, 0.2f));
+
+  // 3. One tank runs dry during daytime (81.9 W -> 72.3 W -> net 10.3 W -> 1/2 Empty)
+  advance_s(eng, 5u);
+  eng.on_humidifier_power(72.3f);
+  assert(eng.telemetry().tank_status == TankStatus::EMPTY_1_OF_2);
+  assert(eng.telemetry().humidifier_empty);
+  assert(!eng.telemetry().humidifier_lockout);
+  assert(near(eng.telemetry().humidifier_net_power_w, 10.3f, 0.2f));
+
+  // 4. Second tank runs dry while heater switches back ON (213 W + 1.5 W blower = 214.5 W -> net 1.5 W < 4.5 W)
+  eng.sync_heat_conducting(true);
+  advance_s(eng, 5u);
+  auto c_e1 = eng.on_humidifier_power(214.5f);  // empty check #1
+  assert(!c_e1.has_humidifier_cmd);
+  assert(eng.telemetry().tank_status == TankStatus::EMPTY_2_OF_2);
+  assert(!eng.telemetry().humidifier_lockout);
+
+  advance_s(eng, 5u);
+  auto c_e2 = eng.on_humidifier_power(214.5f);  // empty check #2 -> dry-run lockout!
+  assert(c_e2.has_humidifier_cmd && !c_e2.humidifier_on);
+  assert(eng.telemetry().humidifier_lockout);
+  assert(near(eng.telemetry().humidifier_net_power_w, 1.5f, 0.2f));
+
+  // Turning humidifier OFF resets net power telemetry to 0.0 W
+  eng.on_humidifier_state_changed(false);
+  assert(near(eng.telemetry().humidifier_net_power_w, 0.0f));
+  ++g_tests;
+}
+
 }  // namespace
 
 int main() {
@@ -547,6 +626,7 @@ int main() {
   test_persistence_roundtrip_and_invalid_header();
   test_configurable_watering_defaults_and_60s_pulse();
   test_humidifier_blower_assist_and_overrun();
-  std::printf("PASS: %d/9 control_engine test groups passed.\n", g_tests);
+  test_shared_meter_power_baseline_subtraction();
+  std::printf("PASS: %d/10 control_engine test groups passed.\n", g_tests);
   return 0;
 }

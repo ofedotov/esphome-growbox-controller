@@ -2,6 +2,7 @@ import esphome.codegen as cg
 from esphome.components import sensor
 import esphome.config_validation as cv
 from esphome.const import (
+    DEVICE_CLASS_POWER,
     DEVICE_CLASS_TEMPERATURE,
     DEVICE_CLASS_WATER,
     ENTITY_CATEGORY_DIAGNOSTIC,
@@ -11,6 +12,7 @@ from esphome.const import (
     UNIT_CELSIUS,
     UNIT_MINUTE,
     UNIT_PERCENT,
+    UNIT_WATT,
 )
 
 from . import CONF_GROWBOX_CONTROLLER_ID, GrowBoxController
@@ -23,6 +25,7 @@ CONF_SOAK_REMAINING = "soak_remaining"
 CONF_SOIL_SIGNAL_AGE = "soil_signal_age"
 CONF_EXTERNAL_TEMP_AGE = "external_temp_age"
 CONF_TARGET_TEMPERATURE = "target_temperature"
+CONF_HUMIDIFIER_NET_POWER = "humidifier_net_power"
 
 SENSOR_DEFS = [
     (CONF_AIR_VPD, "set_air_vpd_sensor"),
@@ -33,6 +36,7 @@ SENSOR_DEFS = [
     (CONF_SOIL_SIGNAL_AGE, "set_soil_signal_age_sensor"),
     (CONF_EXTERNAL_TEMP_AGE, "set_external_temp_age_sensor"),
     (CONF_TARGET_TEMPERATURE, "set_target_temperature_sensor"),
+    (CONF_HUMIDIFIER_NET_POWER, "set_humidifier_net_power_sensor"),
 ]
 
 CONFIG_SCHEMA = cv.Schema(
@@ -84,6 +88,13 @@ CONFIG_SCHEMA = cv.Schema(
             unit_of_measurement=UNIT_CELSIUS,
             icon="mdi:thermometer-check",
             device_class=DEVICE_CLASS_TEMPERATURE,
+            accuracy_decimals=1,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+        cv.Optional(CONF_HUMIDIFIER_NET_POWER): sensor.sensor_schema(
+            unit_of_measurement=UNIT_WATT,
+            icon="mdi:flash-outline",
+            device_class=DEVICE_CLASS_POWER,
             accuracy_decimals=1,
             state_class=STATE_CLASS_MEASUREMENT,
         ),

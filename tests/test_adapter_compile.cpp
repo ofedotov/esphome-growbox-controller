@@ -42,7 +42,7 @@ int main() {
     output::BinaryOutput out_led;
     fan::Fan f_circ, f_exh;
 
-    sensor::Sensor o_vpd, o_duty, o_daily, o_total, o_soak, o_sage, o_eage, o_target;
+    sensor::Sensor o_vpd, o_duty, o_daily, o_total, o_soak, o_sage, o_eage, o_target, o_hnet;
     binary_sensor::BinarySensor b_fault, b_wlock, b_hlock, b_hempty, b_day, b_oh, b_ext;
     text_sensor::TextSensor t_status, t_tanks;
 
@@ -85,6 +85,9 @@ int main() {
     ctrl.set_soil_signal_age_sensor(&o_sage);
     ctrl.set_external_temp_age_sensor(&o_eage);
     ctrl.set_target_temperature_sensor(&o_target);
+    ctrl.set_humidifier_net_power_sensor(&o_hnet);
+    ctrl.set_humid_power_baseline_subtraction(true);
+    ctrl.set_humid_co_load_settle_s(4u);
 
     ctrl.set_fault_lockout_binary_sensor(&b_fault);
     ctrl.set_watering_lockout_binary_sensor(&b_wlock);
@@ -139,6 +142,7 @@ int main() {
     assert(b_ext.state);
     assert(b_day.state);
     assert(t_tanks.state == "2/2 OK");
+    ctrl.notify_heat_conducting(true);
 
     // Pump button & 4 s watchdog shutdown via loop()
     btn_pulse.press();

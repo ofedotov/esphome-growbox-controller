@@ -101,6 +101,8 @@ class GrowBoxController : public Component {
   void set_humid_power_ok_min(float v) { config_.humidifier.power_ok_min_w = v; }
   void set_humid_power_empty_max(float v) { config_.humidifier.power_empty_max_w = v; }
   void set_humid_empty_checks_for_lockout(uint8_t n) { config_.humidifier.empty_checks_for_lockout = n; }
+  void set_humid_power_baseline_subtraction(bool v) { config_.humidifier.power_baseline_subtraction = v; }
+  void set_humid_co_load_settle_s(uint32_t s) { config_.humidifier.co_load_settle_s = s; }
 
   // Watering config setters
   void set_water_boot_stabilize_s(uint32_t s) { config_.watering.boot_stabilize_s = s; }
@@ -158,6 +160,7 @@ class GrowBoxController : public Component {
   void set_soil_signal_age_sensor(sensor::Sensor *s) { sensor_soil_signal_age_ = s; }
   void set_external_temp_age_sensor(sensor::Sensor *s) { sensor_external_temp_age_ = s; }
   void set_target_temperature_sensor(sensor::Sensor *s) { sensor_target_temperature_ = s; }
+  void set_humidifier_net_power_sensor(sensor::Sensor *s) { sensor_humidifier_net_power_ = s; }
 
   // Optional published binary sensors
   void set_fault_lockout_binary_sensor(binary_sensor::BinarySensor *b) { bin_fault_lockout_ = b; }
@@ -186,6 +189,7 @@ class GrowBoxController : public Component {
   void handle_switch_write(growbox::SwitchKey key, bool state);
   void handle_profile_select(const std::string &value);
   void handle_button_press(growbox::ButtonKey key);
+  void notify_heat_conducting(bool conducting) { engine_.sync_heat_conducting(conducting); }
 
   const growbox::ControlEngine &engine() const { return engine_; }
 
@@ -237,6 +241,7 @@ class GrowBoxController : public Component {
   sensor::Sensor *sensor_soil_signal_age_{nullptr};
   sensor::Sensor *sensor_external_temp_age_{nullptr};
   sensor::Sensor *sensor_target_temperature_{nullptr};
+  sensor::Sensor *sensor_humidifier_net_power_{nullptr};
 
   // Published binary sensors
   binary_sensor::BinarySensor *bin_fault_lockout_{nullptr};

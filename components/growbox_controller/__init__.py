@@ -51,6 +51,8 @@ CONF_SETTLE_TIME = "settle_time"
 CONF_POWER_OK_MIN = "power_ok_min"
 CONF_POWER_EMPTY_MAX = "power_empty_max"
 CONF_EMPTY_CHECKS_FOR_LOCKOUT = "empty_checks_for_lockout"
+CONF_POWER_BASELINE_SUBTRACTION = "power_baseline_subtraction"
+CONF_CO_LOAD_SETTLE = "co_load_settle"
 
 CONF_WATERING = "watering"
 CONF_BOOT_STABILIZE = "boot_stabilize"
@@ -126,6 +128,8 @@ HUMIDIFIER_SCHEMA = cv.Schema(
         cv.Optional(CONF_POWER_OK_MIN, default=15.0): cv.float_range(min=0.0, max=500.0),
         cv.Optional(CONF_POWER_EMPTY_MAX, default=4.5): cv.float_range(min=0.0, max=500.0),
         cv.Optional(CONF_EMPTY_CHECKS_FOR_LOCKOUT, default=2): cv.int_range(min=1, max=10),
+        cv.Optional(CONF_POWER_BASELINE_SUBTRACTION, default=False): cv.boolean,
+        cv.Optional(CONF_CO_LOAD_SETTLE, default="4s"): cv.positive_time_period_seconds,
     }
 )
 
@@ -276,6 +280,8 @@ async def to_code(config):
         cg.add(hub.set_humid_power_ok_min(humid[CONF_POWER_OK_MIN]))
         cg.add(hub.set_humid_power_empty_max(humid[CONF_POWER_EMPTY_MAX]))
         cg.add(hub.set_humid_empty_checks_for_lockout(humid[CONF_EMPTY_CHECKS_FOR_LOCKOUT]))
+        cg.add(hub.set_humid_power_baseline_subtraction(humid[CONF_POWER_BASELINE_SUBTRACTION]))
+        cg.add(hub.set_humid_co_load_settle_s(humid[CONF_CO_LOAD_SETTLE]))
 
     if water := config.get(CONF_WATERING):
         cg.add(hub.set_water_boot_stabilize_s(water[CONF_BOOT_STABILIZE]))
