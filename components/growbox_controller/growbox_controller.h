@@ -97,6 +97,7 @@ class GrowBoxController : public Component {
   void set_humid_vpd_on_offset(float v) { config_.humidifier.vpd_on_offset_kpa = v; }
   void set_humid_vpd_off_offset(float v) { config_.humidifier.vpd_off_offset_kpa = v; }
   void set_humid_min_holdoff_s(uint32_t s) { config_.humidifier.min_holdoff_s = s; }
+  void set_humid_min_on_time_s(uint32_t s) { config_.humidifier.min_on_time_s = s; }
   void set_humid_settle_time_s(uint32_t s) { config_.humidifier.settle_time_s = s; }
   void set_humid_power_ok_min(float v) { config_.humidifier.power_ok_min_w = v; }
   void set_humid_power_empty_max(float v) { config_.humidifier.power_empty_max_w = v; }

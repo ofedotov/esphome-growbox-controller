@@ -47,6 +47,7 @@ CONF_HUMIDIFIER = "humidifier"
 CONF_VPD_ON_OFFSET = "vpd_on_offset"
 CONF_VPD_OFF_OFFSET = "vpd_off_offset"
 CONF_MIN_HOLDOFF = "min_holdoff"
+CONF_MIN_ON_TIME = "min_on_time"
 CONF_SETTLE_TIME = "settle_time"
 CONF_POWER_OK_MIN = "power_ok_min"
 CONF_POWER_EMPTY_MAX = "power_empty_max"
@@ -122,8 +123,9 @@ HEATING_SCHEMA = cv.Schema(
 HUMIDIFIER_SCHEMA = cv.Schema(
     {
         cv.Optional(CONF_VPD_ON_OFFSET, default=0.08): cv.float_range(min=0.01, max=1.0),
-        cv.Optional(CONF_VPD_OFF_OFFSET, default=0.07): cv.float_range(min=0.01, max=1.0),
+        cv.Optional(CONF_VPD_OFF_OFFSET, default=0.07): cv.float_range(min=-0.50, max=1.0),
         cv.Optional(CONF_MIN_HOLDOFF, default="90s"): cv.positive_time_period_seconds,
+        cv.Optional(CONF_MIN_ON_TIME, default="0s"): cv.positive_time_period_seconds,
         cv.Optional(CONF_SETTLE_TIME, default="25s"): cv.positive_time_period_seconds,
         cv.Optional(CONF_POWER_OK_MIN, default=15.0): cv.float_range(min=0.0, max=500.0),
         cv.Optional(CONF_POWER_EMPTY_MAX, default=4.5): cv.float_range(min=0.0, max=500.0),
@@ -183,6 +185,12 @@ def _validate_config(config):
             raise cv.Invalid(
                 f"{CONF_OVERHEAT_RESUME} ({heating[CONF_OVERHEAT_RESUME]}) must be less than "
                 f"{CONF_OVERHEAT_TRIP} ({heating[CONF_OVERHEAT_TRIP]})"
+            )
+
+    if humid := config.get(CONF_HUMIDIFIER):
+        if humid[CONF_VPD_ON_OFFSET] + humid[CONF_VPD_OFF_OFFSET] <= 0.01:
+            raise cv.Invalid(
+                f"{CONF_VPD_ON_OFFSET} + {CONF_VPD_OFF_OFFSET} must be > 0.01 kPa for positive hysteresis"
             )
 
     seen_names: set[str] = set()
@@ -276,6 +284,7 @@ async def to_code(config):
         cg.add(hub.set_humid_vpd_on_offset(humid[CONF_VPD_ON_OFFSET]))
         cg.add(hub.set_humid_vpd_off_offset(humid[CONF_VPD_OFF_OFFSET]))
         cg.add(hub.set_humid_min_holdoff_s(humid[CONF_MIN_HOLDOFF]))
+        cg.add(hub.set_humid_min_on_time_s(humid[CONF_MIN_ON_TIME]))
         cg.add(hub.set_humid_settle_time_s(humid[CONF_SETTLE_TIME]))
         cg.add(hub.set_humid_power_ok_min(humid[CONF_POWER_OK_MIN]))
         cg.add(hub.set_humid_power_empty_max(humid[CONF_POWER_EMPTY_MAX]))

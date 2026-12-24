@@ -88,6 +88,7 @@ int main() {
     ctrl.set_humidifier_net_power_sensor(&o_hnet);
     ctrl.set_humid_power_baseline_subtraction(true);
     ctrl.set_humid_co_load_settle_s(4u);
+    ctrl.set_humid_min_on_time_s(30u);
 
     ctrl.set_fault_lockout_binary_sensor(&b_fault);
     ctrl.set_watering_lockout_binary_sensor(&b_wlock);

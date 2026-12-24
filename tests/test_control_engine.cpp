@@ -611,6 +611,56 @@ void test_shared_meter_power_baseline_subtraction() {
   // Turning humidifier OFF resets net power telemetry to 0.0 W
   eng.on_humidifier_state_changed(false);
   assert(near(eng.telemetry().humidifier_net_power_w, 0.0f));
+
+  // 5. Asymmetric min_on_time (30 s) + zero/lead vpd_off_offset (0.00 kPa) allows early cutoff while preserving 90 s min_off holdoff
+  EngineConfig cfg_asym{};
+  cfg_asym.humidifier.min_on_time_s = 30u;
+  cfg_asym.humidifier.min_holdoff_s = 90u;
+  cfg_asym.humidifier.vpd_on_offset_kpa = 0.08f;
+  cfg_asym.humidifier.vpd_off_offset_kpa = 0.00f;
+
+  ControlEngine asym;
+  asym.init(cfg_asym);
+  asym.set_auto_mode(SwitchKey::AUTO_HUMIDIFIER, true);
+  asym.set_setpoint(SetpointKey::TARGET_VPD, 1.10f);
+
+  // VPD = 1.24 kPa (> 1.18) -> turns ON
+  asym.on_air_temp(24.0f);
+  asym.on_air_humidity(58.4f);
+  auto ca1 = asym.tick_control();
+  assert(ca1.has_humidifier_cmd && ca1.humidifier_on);
+  apply_basic(asym, ca1);
+
+  // At +20 s (< 30 s min_on_time): holds ON even if VPD <= 1.10
+  advance_s(asym, 20u);
+  asym.on_air_humidity(64.0f);  // VPD ~ 1.07 <= 1.10
+  assert(!asym.tick_control().has_humidifier_cmd);
+
+  // At +35 s (>= 30 s min_on_time, < 90 s): cuts OFF early without waiting 90 s!
+  advance_s(asym, 15u);
+  auto ca_off = asym.tick_control();
+  assert(ca_off.has_humidifier_cmd && !ca_off.humidifier_on);
+  apply_basic(asym, ca_off);
+
+  // At +50 s after turn-off (< 90 s min_holdoff): stays OFF even if VPD > 1.18
+  advance_s(asym, 50u);
+  asym.on_air_humidity(55.0f);  // VPD ~ 1.34 > 1.18
+  assert(!asym.tick_control().has_humidifier_cmd);
+
+  // At +95 s after turn-off (>= 90 s min_holdoff): turns ON again
+  advance_s(asym, 45u);
+  auto ca_on2 = asym.tick_control();
+  assert(ca_on2.has_humidifier_cmd && ca_on2.humidifier_on);
+
+  // 6. Nighttime load_state restores is_day_window_ = false immediately at boot
+  PersistedState night_st = asym.save_state();
+  night_st.day_start_hour = 7.0f;
+  night_st.photoperiod_h = 16.0f;
+  night_st.saved_min_of_day = 150;  // 02:30 night
+  ControlEngine night_boot;
+  night_boot.init(cfg_asym);
+  assert(night_boot.load_state(night_st));
+  assert(!night_boot.telemetry().is_day);
   ++g_tests;
 }
 

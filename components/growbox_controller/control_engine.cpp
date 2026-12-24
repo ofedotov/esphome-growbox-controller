@@ -118,6 +118,13 @@ bool ControlEngine::load_state(const PersistedState &state) {
   if (state_.saved_min_of_day < 0 || state_.saved_min_of_day >= 1440) {
     state_.saved_min_of_day = 720;
   }
+  {
+    int start_m = static_cast<int>(state_.day_start_hour * 60.0f);
+    int dur_m = static_cast<int>(state_.photoperiod_h * 60.0f);
+    if (dur_m >= 1440) is_day_window_ = true;
+    else if (dur_m <= 0) is_day_window_ = false;
+    else is_day_window_ = (((state_.saved_min_of_day - start_m + 1440) % 1440) < dur_m);
+  }
   overheat_active_ = (state_.flags & kFlagOverheatActive) != 0u;
   // On reboot, resume soak cooldown guard if a watering cycle was active.
   if ((state_.flags & kFlagInWateringCycle) != 0u) {
@@ -880,8 +887,12 @@ void ControlEngine::update_humidifier(float vpd_kpa, bool vpd_valid, ActuatorCom
     return;
   }
 
+  uint32_t active_holdoff_s =
+      (humidifier_state_ && config_.humidifier.min_on_time_s > 0u)
+          ? config_.humidifier.min_on_time_s
+          : config_.humidifier.min_holdoff_s;
   bool holdoff_ok = !has_humid_toggle_ ||
-                    ((mono_sec_ - last_humid_toggle_sec_) >= config_.humidifier.min_holdoff_s);
+                    ((mono_sec_ - last_humid_toggle_sec_) >= active_holdoff_s);
   if (!holdoff_ok) {
     return;
   }

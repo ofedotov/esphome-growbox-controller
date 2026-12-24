@@ -83,6 +83,7 @@ struct HumidifierConfig {
   float vpd_on_offset_kpa{0.08f};
   float vpd_off_offset_kpa{0.07f};
   uint32_t min_holdoff_s{90u};
+  uint32_t min_on_time_s{0u};  // 0 = use min_holdoff_s for both ON and OFF
   uint32_t settle_time_s{25u};
   float power_ok_min_w{15.0f};
   float power_empty_max_w{4.5f};
