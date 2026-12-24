@@ -104,35 +104,72 @@ void GrowBoxController::setup() {
   if (circ_fan_ != nullptr) engine_.sync_circ_fan_state(circ_fan_->state, circ_fan_->speed);
   if (exhaust_fan_ != nullptr) engine_.sync_exhaust_fan_state(exhaust_fan_->state, exhaust_fan_->speed);
 
-  // Subscribe to optional input sensors
-  if (soil_moisture_sensor_ != nullptr) {
-    soil_moisture_sensor_->add_on_state_callback([this](float v) {
-      engine_.on_soil_moisture(v);
-      persist_if_needed();
-    });
+  // Subscribe to universal multi-sensor pools (identical callback pattern for any N sensors on any line)
+  engine_.set_configured_soil_probes(soil_moisture_sensors_.size());
+  for (size_t i = 0u; i < soil_moisture_sensors_.size(); ++i) {
+    if (soil_moisture_sensors_[i] != nullptr) {
+      soil_moisture_sensors_[i]->add_on_state_callback([this, i](float v) {
+        engine_.on_soil_moisture(i, v);
+        persist_if_needed();
+        publish_telemetry(false);
+      });
+    }
   }
-  if (soil_temperature_sensor_ != nullptr) {
-    soil_temperature_sensor_->add_on_state_callback([this](float v) { engine_.on_soil_temp(v); });
+  engine_.set_configured_soil_temp_sensors(soil_temperature_sensors_.size());
+  for (size_t i = 0u; i < soil_temperature_sensors_.size(); ++i) {
+    if (soil_temperature_sensors_[i] != nullptr) {
+      soil_temperature_sensors_[i]->add_on_state_callback([this, i](float v) {
+        engine_.on_soil_temp(i, v);
+        publish_telemetry(false);
+      });
+    }
   }
-  if (illuminance_sensor_ != nullptr) {
-    illuminance_sensor_->add_on_state_callback([this](float v) { engine_.on_illuminance(v); });
+  engine_.set_configured_illuminance_sensors(illuminance_sensors_.size());
+  for (size_t i = 0u; i < illuminance_sensors_.size(); ++i) {
+    if (illuminance_sensors_[i] != nullptr) {
+      illuminance_sensors_[i]->add_on_state_callback([this, i](float v) {
+        engine_.on_illuminance(i, v);
+        publish_telemetry(false);
+      });
+    }
   }
-  if (air_temperature_sensor_ != nullptr) {
-    air_temperature_sensor_->add_on_state_callback([this](float v) { engine_.on_air_temp(v); });
+  engine_.set_configured_air_temp_sensors(air_temperature_sensors_.size());
+  for (size_t i = 0u; i < air_temperature_sensors_.size(); ++i) {
+    if (air_temperature_sensors_[i] != nullptr) {
+      air_temperature_sensors_[i]->add_on_state_callback([this, i](float v) {
+        engine_.on_air_temp(i, v);
+        publish_telemetry(false);
+      });
+    }
   }
-  if (air_humidity_sensor_ != nullptr) {
-    air_humidity_sensor_->add_on_state_callback([this](float v) { engine_.on_air_humidity(v); });
+  engine_.set_configured_air_humidity_sensors(air_humidity_sensors_.size());
+  for (size_t i = 0u; i < air_humidity_sensors_.size(); ++i) {
+    if (air_humidity_sensors_[i] != nullptr) {
+      air_humidity_sensors_[i]->add_on_state_callback([this, i](float v) {
+        engine_.on_air_humidity(i, v);
+        publish_telemetry(false);
+      });
+    }
   }
-  if (external_temperature_sensor_ != nullptr) {
-    external_temperature_sensor_->add_on_state_callback([this](float v) { engine_.on_external_temp(v); });
+  engine_.set_configured_external_temp_sensors(external_temperature_sensors_.size());
+  for (size_t i = 0u; i < external_temperature_sensors_.size(); ++i) {
+    if (external_temperature_sensors_[i] != nullptr) {
+      external_temperature_sensors_[i]->add_on_state_callback([this, i](float v) {
+        engine_.on_external_temp(i, v);
+        publish_telemetry(false);
+      });
+    }
   }
-  if (humidifier_power_sensor_ != nullptr) {
-    humidifier_power_sensor_->add_on_state_callback([this](float v) {
-      auto cmds = engine_.on_humidifier_power(v);
-      apply_commands(cmds);
-      persist_if_needed();
-      publish_telemetry(false);
-    });
+  engine_.set_configured_humidifier_power_sensors(humidifier_power_sensors_.size());
+  for (size_t i = 0u; i < humidifier_power_sensors_.size(); ++i) {
+    if (humidifier_power_sensors_[i] != nullptr) {
+      humidifier_power_sensors_[i]->add_on_state_callback([this, i](float v) {
+        auto cmds = engine_.on_humidifier_power(i, v);
+        apply_commands(cmds);
+        persist_if_needed();
+        publish_telemetry(false);
+      });
+    }
   }
 
   uint32_t now_ms = millis();
@@ -344,6 +381,24 @@ void GrowBoxController::publish_telemetry(bool force) {
   }
   if (sensor_soak_remaining_ != nullptr) {
     sensor_soak_remaining_->publish_state(t.soak_remaining_min);
+  }
+  if (sensor_effective_soil_moisture_ != nullptr) {
+    sensor_effective_soil_moisture_->publish_state(t.soil_moisture_valid ? t.soil_moisture_pct : NAN);
+  }
+  if (sensor_effective_soil_temp_ != nullptr) {
+    sensor_effective_soil_temp_->publish_state(t.soil_temperature_valid ? t.soil_temperature_c : NAN);
+  }
+  if (sensor_effective_illuminance_ != nullptr) {
+    sensor_effective_illuminance_->publish_state(t.illuminance_valid ? t.illuminance_lux : NAN);
+  }
+  if (sensor_effective_air_temp_ != nullptr) {
+    sensor_effective_air_temp_->publish_state(t.air_temperature_valid ? t.air_temperature_c : NAN);
+  }
+  if (sensor_effective_air_rh_ != nullptr) {
+    sensor_effective_air_rh_->publish_state(t.air_humidity_valid ? t.air_humidity_pct : NAN);
+  }
+  if (sensor_effective_ext_temp_ != nullptr) {
+    sensor_effective_ext_temp_->publish_state(t.external_temperature_valid ? t.external_temperature_c : NAN);
   }
   if (sensor_soil_signal_age_ != nullptr) {
     sensor_soil_signal_age_->publish_state(t.soil_signal_age_valid ? t.soil_signal_age_min : NAN);

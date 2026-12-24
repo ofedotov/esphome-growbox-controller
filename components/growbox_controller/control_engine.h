@@ -10,6 +10,37 @@ namespace growbox {
 constexpr uint32_t kPersistedStateMagic = 0x47425835u;  // "GBX5"
 constexpr uint16_t kPersistedStateVersion = 2u;
 
+class SensorPool {
+ public:
+  struct Sample {
+    float value{0.0f};
+    uint32_t last_sec{0u};
+    bool has_value{false};
+  };
+
+  struct Resolution {
+    bool has_any_seen{false};
+    bool has_any_fresh{false};
+    bool has_valid{false};
+    float effective_value{0.0f};
+    uint32_t freshest_age_s{0u};
+    uint32_t min_seen_age_s{0u};
+    size_t valid_count{0u};
+    size_t fresh_count{0u};
+    size_t seen_count{0u};
+    size_t configured_count{0u};
+  };
+
+  void clear();
+  void set_configured_count(size_t count);
+  size_t configured_count() const { return samples_.size(); }
+  void update(size_t index, float value, uint32_t now_sec);
+  Resolution resolve(uint32_t now_sec, uint32_t stale_timeout_s, float min_valid, float max_valid) const;
+
+ private:
+  std::vector<Sample> samples_{};
+};
+
 enum class TankStatus : uint8_t {
   OK_2_OF_2 = 0,
   EMPTY_1_OF_2 = 1,
@@ -206,6 +237,20 @@ struct TelemetrySnapshot {
   float daily_pumped_ml{0.0f};
   float total_pumped_ml{0.0f};
   float soak_remaining_min{0.0f};
+  float soil_moisture_pct{0.0f};
+  bool soil_moisture_valid{false};
+  size_t active_soil_probes{0u};
+  size_t configured_soil_probes{0u};
+  float soil_temperature_c{0.0f};
+  bool soil_temperature_valid{false};
+  float illuminance_lux{0.0f};
+  bool illuminance_valid{false};
+  float air_temperature_c{0.0f};
+  bool air_temperature_valid{false};
+  float air_humidity_pct{0.0f};
+  bool air_humidity_valid{false};
+  float external_temperature_c{0.0f};
+  bool external_temperature_valid{false};
   float soil_signal_age_min{0.0f};
   bool soil_signal_age_valid{false};
   float external_temp_age_min{0.0f};
@@ -242,14 +287,29 @@ class ControlEngine {
   ActuatorCommands tick_1s();
   ActuatorCommands tick_control(const TimeSample &time_now = TimeSample{});
 
-  // Sensor updates
-  void on_soil_moisture(float pct);
-  void on_soil_temp(float temp_c);
-  void on_illuminance(float lux);
-  void on_air_temp(float temp_c);
-  void on_air_humidity(float rh_pct);
-  void on_external_temp(float temp_c);
-  ActuatorCommands on_humidifier_power(float watts);
+  // Sensor pool configuration & updates (arbitrary N sensors per control line)
+  void set_configured_soil_probes(size_t count) { soil_moisture_pool_.set_configured_count(count); }
+  void set_configured_soil_temp_sensors(size_t count) { soil_temp_pool_.set_configured_count(count); }
+  void set_configured_illuminance_sensors(size_t count) { illuminance_pool_.set_configured_count(count); }
+  void set_configured_air_temp_sensors(size_t count) { air_temp_pool_.set_configured_count(count); }
+  void set_configured_air_humidity_sensors(size_t count) { air_rh_pool_.set_configured_count(count); }
+  void set_configured_external_temp_sensors(size_t count) { external_temp_pool_.set_configured_count(count); }
+  void set_configured_humidifier_power_sensors(size_t count) { humidifier_power_pool_.set_configured_count(count); }
+
+  void on_soil_moisture(float pct) { on_soil_moisture(0u, pct); }
+  void on_soil_moisture(size_t probe_index, float pct);
+  void on_soil_temp(float temp_c) { on_soil_temp(0u, temp_c); }
+  void on_soil_temp(size_t probe_index, float temp_c);
+  void on_illuminance(float lux) { on_illuminance(0u, lux); }
+  void on_illuminance(size_t probe_index, float lux);
+  void on_air_temp(float temp_c) { on_air_temp(0u, temp_c); }
+  void on_air_temp(size_t probe_index, float temp_c);
+  void on_air_humidity(float rh_pct) { on_air_humidity(0u, rh_pct); }
+  void on_air_humidity(size_t probe_index, float rh_pct);
+  void on_external_temp(float temp_c) { on_external_temp(0u, temp_c); }
+  void on_external_temp(size_t probe_index, float temp_c);
+  ActuatorCommands on_humidifier_power(float watts) { return on_humidifier_power(0u, watts); }
+  ActuatorCommands on_humidifier_power(size_t probe_index, float watts);
 
   // Actuator feedback (actual hardware state transitions)
   void on_pump_state_changed(bool on);
@@ -303,6 +363,14 @@ class ControlEngine {
   static float compute_vpd_kpa(float temp_c, float rh_pct);
 
  private:
+  SensorPool::Resolution resolve_soil_moisture() const;
+  SensorPool::Resolution resolve_soil_temp() const;
+  SensorPool::Resolution resolve_illuminance() const;
+  SensorPool::Resolution resolve_air_temp() const;
+  SensorPool::Resolution resolve_air_humidity() const;
+  SensorPool::Resolution resolve_external_temp() const;
+  SensorPool::Resolution resolve_humidifier_power() const;
+  ActuatorCommands evaluate_humidifier_power(float watts);
   void apply_preset_values(const ProfilePreset &preset);
   bool matches_preset(const ProfilePreset &preset) const;
   void maybe_switch_to_custom();
@@ -336,30 +404,14 @@ class ControlEngine {
   uint32_t clock_anchor_sec_{0u};
   uint32_t last_clock_save_sec_{0u};
 
-  // Sensor caches + timestamps
-  float soil_moisture_pct_{0.0f};
-  uint32_t last_soil_moisture_sec_{0u};
-  bool has_soil_moisture_{false};
-
-  float soil_temp_c_{0.0f};
-  uint32_t last_soil_temp_sec_{0u};
-  bool has_soil_temp_{false};
-
-  float illuminance_lux_{0.0f};
-  uint32_t last_illuminance_sec_{0u};
-  bool has_illuminance_{false};
-
-  float air_temp_c_{0.0f};
-  uint32_t last_air_temp_sec_{0u};
-  bool has_air_temp_{false};
-
-  float air_rh_pct_{0.0f};
-  uint32_t last_air_rh_sec_{0u};
-  bool has_air_rh_{false};
-
-  float external_temp_c_{0.0f};
-  uint32_t last_external_temp_sec_{0u};
-  bool has_external_temp_{false};
+  // Universal multi-sensor pools (identical validity + statistical median selection on every line)
+  SensorPool soil_moisture_pool_{};
+  SensorPool soil_temp_pool_{};
+  SensorPool illuminance_pool_{};
+  SensorPool air_temp_pool_{};
+  SensorPool air_rh_pool_{};
+  SensorPool external_temp_pool_{};
+  SensorPool humidifier_power_pool_{};
 
   // Pump runtime state
   bool pump_state_{false};

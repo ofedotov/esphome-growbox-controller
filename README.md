@@ -5,7 +5,7 @@ Standalone, reusable ESPHome external component implementing an autonomous 6-cha
 ## Features
 
 - **Domain-agnostic control core (`control_engine.h/.cpp`):** Zero ESPHome header dependencies, zero hardcoded crop/stage presets, fully unit-tested on the host with `clang++ -Wall -Wextra -Werror`.
-- **Optional hardware channels:** Wire all 6 channels or any subset (e.g. heating + lamp only).
+- **Optional hardware channels & universal multi-sensor pools:** Wire all 6 channels or any subset (e.g. heating + lamp only). Every input sensor line (`soil_moisture_id` / `soil_moisture_ids`, `soil_temperature_id` / `soil_temperature_ids`, `illuminance_id` / `illuminance_ids`, `air_temperature_id` / `air_temperature_ids`, `air_humidity_id` / `air_humidity_ids`, `external_temperature_id` / `external_temperature_ids`, `humidifier_power_id` / `humidifier_power_ids`) accepts either a single sensor ID or a list of any number of sensors and applies one unified `SensorPool` filter (freshness + physical validity bounds -> statistical median: middle value for odd `N`, mean of middle pair for even `N`, seamless single-sensor fallback).
 - **Heating mat TPI + Integral + External Feedforward:**
   `duty = clamp(coef_int * err + integral + coef_ext * (T_target - T_ext), 0, 1)`
   with conditional anti-windup, configurable overheat cutoff hysteresis (default `35.0 / 34.0 °C`), `soil_temp -> air_temp` fallback, and automatic zeroing of the external feedforward term if `external_temperature_id` is missing or stale (`> 45 min`).
@@ -41,7 +41,7 @@ See [examples/growbox_controller_full.yaml](examples/growbox_controller_full.yam
 
 All sub-platform entities are optional under `platform: growbox_controller` with `growbox_controller_id`:
 
-- **`sensor`:** `air_vpd`, `heat_duty`, `humidifier_duty`, `daily_pumped`, `total_pumped`, `soak_remaining`, `soil_signal_age`, `external_temp_age`, `target_temperature`, `humidifier_net_power`
+- **`sensor`:** `air_vpd`, `heat_duty`, `humidifier_duty`, `daily_pumped`, `total_pumped`, `soak_remaining`, `soil_moisture`, `soil_temperature`, `illuminance`, `air_temperature`, `air_humidity`, `external_temperature`, `soil_signal_age`, `external_temp_age`, `target_temperature`, `humidifier_net_power`
 - **`binary_sensor`:** `fault_lockout`, `watering_lockout`, `humidifier_lockout`, `humidifier_empty`, `is_day`, `overheat_active`, `external_temp_active`
 - **`text_sensor`:** `watering_status`, `humidifier_tanks`
 - **`number`:** `day_start_hour`, `photoperiod_hours`, `day_target_temp`, `night_target_temp`, `target_vpd`, `circulation_day_speed`, `circulation_night_speed`, `exhaust_base_speed`, `start_moisture`, `target_moisture`, `pulse_duration`, `soak_cooldown`, `max_daily_cap`, `pump_flow_rate`

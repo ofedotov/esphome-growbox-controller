@@ -12,15 +12,32 @@ CONF_GROWBOX_CONTROLLER_ID = "growbox_controller_id"
 
 CONF_CONTROL_INTERVAL = "control_interval"
 
-# Optional input sensors & time
+# Optional input sensor pools (each accepts either a single sensor ID or a list of any length) & time
 CONF_SOIL_MOISTURE_ID = "soil_moisture_id"
+CONF_SOIL_MOISTURE_IDS = "soil_moisture_ids"
 CONF_SOIL_TEMPERATURE_ID = "soil_temperature_id"
+CONF_SOIL_TEMPERATURE_IDS = "soil_temperature_ids"
 CONF_ILLUMINANCE_ID = "illuminance_id"
+CONF_ILLUMINANCE_IDS = "illuminance_ids"
 CONF_AIR_TEMPERATURE_ID = "air_temperature_id"
+CONF_AIR_TEMPERATURE_IDS = "air_temperature_ids"
 CONF_AIR_HUMIDITY_ID = "air_humidity_id"
+CONF_AIR_HUMIDITY_IDS = "air_humidity_ids"
 CONF_EXTERNAL_TEMPERATURE_ID = "external_temperature_id"
+CONF_EXTERNAL_TEMPERATURE_IDS = "external_temperature_ids"
 CONF_HUMIDIFIER_POWER_ID = "humidifier_power_id"
+CONF_HUMIDIFIER_POWER_IDS = "humidifier_power_ids"
 CONF_TIME_ID = "time_id"
+
+SENSOR_POOL_KEY_PAIRS = (
+    (CONF_SOIL_MOISTURE_ID, CONF_SOIL_MOISTURE_IDS),
+    (CONF_SOIL_TEMPERATURE_ID, CONF_SOIL_TEMPERATURE_IDS),
+    (CONF_ILLUMINANCE_ID, CONF_ILLUMINANCE_IDS),
+    (CONF_AIR_TEMPERATURE_ID, CONF_AIR_TEMPERATURE_IDS),
+    (CONF_AIR_HUMIDITY_ID, CONF_AIR_HUMIDITY_IDS),
+    (CONF_EXTERNAL_TEMPERATURE_ID, CONF_EXTERNAL_TEMPERATURE_IDS),
+    (CONF_HUMIDIFIER_POWER_ID, CONF_HUMIDIFIER_POWER_IDS),
+)
 
 # Optional actuators
 CONF_PUMP_SWITCH_ID = "pump_switch_id"
@@ -196,6 +213,12 @@ PROFILE_SCHEMA = cv.Schema(
 
 
 def _validate_config(config):
+    for single_key, plural_key in SENSOR_POOL_KEY_PAIRS:
+        if single_key in config and plural_key in config:
+            raise cv.Invalid(
+                f"Specify either {single_key} or {plural_key} (both accept a single ID or a list of IDs), not both"
+            )
+
     if heating := config.get(CONF_HEATING):
         if heating[CONF_OVERHEAT_RESUME] >= heating[CONF_OVERHEAT_TRIP]:
             raise cv.Invalid(
@@ -234,18 +257,30 @@ def _validate_config(config):
     return config
 
 
+SENSOR_POOL_SCHEMA = cv.All(
+    cv.ensure_list(cv.use_id(sensor.Sensor)),
+    cv.Length(min=1),
+)
+
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(GrowBoxController),
             cv.Optional(CONF_CONTROL_INTERVAL, default="15s"): cv.positive_time_period_seconds,
-            cv.Optional(CONF_SOIL_MOISTURE_ID): cv.use_id(sensor.Sensor),
-            cv.Optional(CONF_SOIL_TEMPERATURE_ID): cv.use_id(sensor.Sensor),
-            cv.Optional(CONF_ILLUMINANCE_ID): cv.use_id(sensor.Sensor),
-            cv.Optional(CONF_AIR_TEMPERATURE_ID): cv.use_id(sensor.Sensor),
-            cv.Optional(CONF_AIR_HUMIDITY_ID): cv.use_id(sensor.Sensor),
-            cv.Optional(CONF_EXTERNAL_TEMPERATURE_ID): cv.use_id(sensor.Sensor),
-            cv.Optional(CONF_HUMIDIFIER_POWER_ID): cv.use_id(sensor.Sensor),
+            cv.Optional(CONF_SOIL_MOISTURE_ID): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_SOIL_MOISTURE_IDS): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_SOIL_TEMPERATURE_ID): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_SOIL_TEMPERATURE_IDS): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_ILLUMINANCE_ID): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_ILLUMINANCE_IDS): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_AIR_TEMPERATURE_ID): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_AIR_TEMPERATURE_IDS): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_AIR_HUMIDITY_ID): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_AIR_HUMIDITY_IDS): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_EXTERNAL_TEMPERATURE_ID): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_EXTERNAL_TEMPERATURE_IDS): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_HUMIDIFIER_POWER_ID): SENSOR_POOL_SCHEMA,
+            cv.Optional(CONF_HUMIDIFIER_POWER_IDS): SENSOR_POOL_SCHEMA,
             cv.Optional(CONF_TIME_ID): cv.use_id(time.RealTimeClock),
             cv.Optional(CONF_PUMP_SWITCH_ID): cv.use_id(switch.Switch),
             cv.Optional(CONF_LAMP_SWITCH_ID): cv.use_id(switch.Switch),
@@ -272,14 +307,21 @@ async def to_code(config):
 
     cg.add(hub.set_control_interval_s(config[CONF_CONTROL_INTERVAL]))
 
-    sensor_bindings = [
-        (CONF_SOIL_MOISTURE_ID, hub.set_soil_moisture_sensor),
-        (CONF_SOIL_TEMPERATURE_ID, hub.set_soil_temperature_sensor),
-        (CONF_ILLUMINANCE_ID, hub.set_illuminance_sensor),
-        (CONF_AIR_TEMPERATURE_ID, hub.set_air_temperature_sensor),
-        (CONF_AIR_HUMIDITY_ID, hub.set_air_humidity_sensor),
-        (CONF_EXTERNAL_TEMPERATURE_ID, hub.set_external_temperature_sensor),
-        (CONF_HUMIDIFIER_POWER_ID, hub.set_humidifier_power_sensor),
+    sensor_pool_bindings = [
+        (CONF_SOIL_MOISTURE_ID, CONF_SOIL_MOISTURE_IDS, hub.add_soil_moisture_sensor),
+        (CONF_SOIL_TEMPERATURE_ID, CONF_SOIL_TEMPERATURE_IDS, hub.add_soil_temperature_sensor),
+        (CONF_ILLUMINANCE_ID, CONF_ILLUMINANCE_IDS, hub.add_illuminance_sensor),
+        (CONF_AIR_TEMPERATURE_ID, CONF_AIR_TEMPERATURE_IDS, hub.add_air_temperature_sensor),
+        (CONF_AIR_HUMIDITY_ID, CONF_AIR_HUMIDITY_IDS, hub.add_air_humidity_sensor),
+        (CONF_EXTERNAL_TEMPERATURE_ID, CONF_EXTERNAL_TEMPERATURE_IDS, hub.add_external_temperature_sensor),
+        (CONF_HUMIDIFIER_POWER_ID, CONF_HUMIDIFIER_POWER_IDS, hub.add_humidifier_power_sensor),
+    ]
+    for single_key, plural_key, adder in sensor_pool_bindings:
+        for sensor_id in config.get(single_key, config.get(plural_key, [])):
+            ent = await cg.get_variable(sensor_id)
+            cg.add(adder(ent))
+
+    actuator_bindings = [
         (CONF_TIME_ID, hub.set_time),
         (CONF_PUMP_SWITCH_ID, hub.set_pump_switch),
         (CONF_LAMP_SWITCH_ID, hub.set_lamp_switch),
@@ -289,7 +331,7 @@ async def to_code(config):
         (CONF_EXHAUST_FAN_ID, hub.set_exhaust_fan),
         (CONF_STATUS_LED_ID, hub.set_status_led),
     ]
-    for key, setter in sensor_bindings:
+    for key, setter in actuator_bindings:
         if key in config:
             ent = await cg.get_variable(config[key])
             cg.add(setter(ent))

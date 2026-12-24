@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "esphome/core/component.h"
 #include "esphome/core/preferences.h"
@@ -142,14 +143,56 @@ class GrowBoxController : public Component {
                    float moisture_start_pct, float moisture_target_pct);
   void set_default_profile(const std::string &name) { config_.default_profile = name; }
 
-  // Optional input sensors & time source
-  void set_soil_moisture_sensor(sensor::Sensor *s) { soil_moisture_sensor_ = s; }
-  void set_soil_temperature_sensor(sensor::Sensor *s) { soil_temperature_sensor_ = s; }
-  void set_illuminance_sensor(sensor::Sensor *s) { illuminance_sensor_ = s; }
-  void set_air_temperature_sensor(sensor::Sensor *s) { air_temperature_sensor_ = s; }
-  void set_air_humidity_sensor(sensor::Sensor *s) { air_humidity_sensor_ = s; }
-  void set_external_temperature_sensor(sensor::Sensor *s) { external_temperature_sensor_ = s; }
-  void set_humidifier_power_sensor(sensor::Sensor *s) { humidifier_power_sensor_ = s; }
+  // Optional input sensor pools (any number of sensors per control line) & time source
+  void set_soil_moisture_sensor(sensor::Sensor *s) {
+    soil_moisture_sensors_.clear();
+    add_soil_moisture_sensor(s);
+  }
+  void add_soil_moisture_sensor(sensor::Sensor *s) {
+    if (s != nullptr) soil_moisture_sensors_.push_back(s);
+  }
+  void set_soil_temperature_sensor(sensor::Sensor *s) {
+    soil_temperature_sensors_.clear();
+    add_soil_temperature_sensor(s);
+  }
+  void add_soil_temperature_sensor(sensor::Sensor *s) {
+    if (s != nullptr) soil_temperature_sensors_.push_back(s);
+  }
+  void set_illuminance_sensor(sensor::Sensor *s) {
+    illuminance_sensors_.clear();
+    add_illuminance_sensor(s);
+  }
+  void add_illuminance_sensor(sensor::Sensor *s) {
+    if (s != nullptr) illuminance_sensors_.push_back(s);
+  }
+  void set_air_temperature_sensor(sensor::Sensor *s) {
+    air_temperature_sensors_.clear();
+    add_air_temperature_sensor(s);
+  }
+  void add_air_temperature_sensor(sensor::Sensor *s) {
+    if (s != nullptr) air_temperature_sensors_.push_back(s);
+  }
+  void set_air_humidity_sensor(sensor::Sensor *s) {
+    air_humidity_sensors_.clear();
+    add_air_humidity_sensor(s);
+  }
+  void add_air_humidity_sensor(sensor::Sensor *s) {
+    if (s != nullptr) air_humidity_sensors_.push_back(s);
+  }
+  void set_external_temperature_sensor(sensor::Sensor *s) {
+    external_temperature_sensors_.clear();
+    add_external_temperature_sensor(s);
+  }
+  void add_external_temperature_sensor(sensor::Sensor *s) {
+    if (s != nullptr) external_temperature_sensors_.push_back(s);
+  }
+  void set_humidifier_power_sensor(sensor::Sensor *s) {
+    humidifier_power_sensors_.clear();
+    add_humidifier_power_sensor(s);
+  }
+  void add_humidifier_power_sensor(sensor::Sensor *s) {
+    if (s != nullptr) humidifier_power_sensors_.push_back(s);
+  }
   void set_time(time::RealTimeClock *t) { time_ = t; }
 
   // Optional actuators
@@ -168,6 +211,12 @@ class GrowBoxController : public Component {
   void set_daily_pumped_sensor(sensor::Sensor *s) { sensor_daily_pumped_ = s; }
   void set_total_pumped_sensor(sensor::Sensor *s) { sensor_total_pumped_ = s; }
   void set_soak_remaining_sensor(sensor::Sensor *s) { sensor_soak_remaining_ = s; }
+  void set_effective_soil_moisture_sensor(sensor::Sensor *s) { sensor_effective_soil_moisture_ = s; }
+  void set_effective_soil_temperature_sensor(sensor::Sensor *s) { sensor_effective_soil_temp_ = s; }
+  void set_effective_illuminance_sensor(sensor::Sensor *s) { sensor_effective_illuminance_ = s; }
+  void set_effective_air_temperature_sensor(sensor::Sensor *s) { sensor_effective_air_temp_ = s; }
+  void set_effective_air_humidity_sensor(sensor::Sensor *s) { sensor_effective_air_rh_ = s; }
+  void set_effective_external_temperature_sensor(sensor::Sensor *s) { sensor_effective_ext_temp_ = s; }
   void set_soil_signal_age_sensor(sensor::Sensor *s) { sensor_soil_signal_age_ = s; }
   void set_external_temp_age_sensor(sensor::Sensor *s) { sensor_external_temp_age_ = s; }
   void set_target_temperature_sensor(sensor::Sensor *s) { sensor_target_temperature_ = s; }
@@ -224,14 +273,14 @@ class GrowBoxController : public Component {
   std::string last_watering_status_{};
   std::string last_humid_tanks_{};
 
-  // Input sensors & clock
-  sensor::Sensor *soil_moisture_sensor_{nullptr};
-  sensor::Sensor *soil_temperature_sensor_{nullptr};
-  sensor::Sensor *illuminance_sensor_{nullptr};
-  sensor::Sensor *air_temperature_sensor_{nullptr};
-  sensor::Sensor *air_humidity_sensor_{nullptr};
-  sensor::Sensor *external_temperature_sensor_{nullptr};
-  sensor::Sensor *humidifier_power_sensor_{nullptr};
+  // Input sensor pools & clock
+  std::vector<sensor::Sensor *> soil_moisture_sensors_{};
+  std::vector<sensor::Sensor *> soil_temperature_sensors_{};
+  std::vector<sensor::Sensor *> illuminance_sensors_{};
+  std::vector<sensor::Sensor *> air_temperature_sensors_{};
+  std::vector<sensor::Sensor *> air_humidity_sensors_{};
+  std::vector<sensor::Sensor *> external_temperature_sensors_{};
+  std::vector<sensor::Sensor *> humidifier_power_sensors_{};
   time::RealTimeClock *time_{nullptr};
 
   // Actuators
@@ -250,6 +299,12 @@ class GrowBoxController : public Component {
   sensor::Sensor *sensor_daily_pumped_{nullptr};
   sensor::Sensor *sensor_total_pumped_{nullptr};
   sensor::Sensor *sensor_soak_remaining_{nullptr};
+  sensor::Sensor *sensor_effective_soil_moisture_{nullptr};
+  sensor::Sensor *sensor_effective_soil_temp_{nullptr};
+  sensor::Sensor *sensor_effective_illuminance_{nullptr};
+  sensor::Sensor *sensor_effective_air_temp_{nullptr};
+  sensor::Sensor *sensor_effective_air_rh_{nullptr};
+  sensor::Sensor *sensor_effective_ext_temp_{nullptr};
   sensor::Sensor *sensor_soil_signal_age_{nullptr};
   sensor::Sensor *sensor_external_temp_age_{nullptr};
   sensor::Sensor *sensor_target_temperature_{nullptr};

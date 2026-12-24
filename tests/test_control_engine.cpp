@@ -783,6 +783,95 @@ void test_humidifier_pid_tpi_and_lockout() {
   ++g_tests;
 }
 
+void test_universal_multi_sensor_pools() {
+  EngineConfig cfg{};
+  cfg.control_interval_s = 5u;
+  cfg.watering.boot_stabilize_s = 10u;
+  cfg.watering.ble_stale_timeout_s = 1800u;
+  cfg.watering.ble_fault_timeout_s = 2700u;
+  cfg.watering.min_valid_moisture_pct = 5.0f;
+
+  ControlEngine eng;
+  eng.init(cfg);
+  eng.set_configured_soil_probes(3u);
+  eng.set_configured_air_temp_sensors(4u);
+  eng.set_configured_air_humidity_sensors(3u);
+  eng.set_configured_external_temp_sensors(3u);
+  eng.set_configured_illuminance_sensors(3u);
+  eng.set_configured_humidifier_power_sensors(3u);
+  eng.set_auto_mode(SwitchKey::AUTO_WATERING, true);
+  eng.set_auto_mode(SwitchKey::AUTO_HEATING, true);
+  eng.set_auto_mode(SwitchKey::AUTO_PHOTOPERIOD, false);
+  eng.set_setpoint(SetpointKey::START_MOISTURE, 30.0f);
+  eng.set_setpoint(SetpointKey::TARGET_MOISTURE, 45.0f);
+  eng.set_setpoint(SetpointKey::DAY_TARGET_TEMP, 25.0f);
+
+  advance_s(eng, 15u);
+
+  // 1. Soil moisture with 3 probes: probe #2 in air pocket (2.0% < 5.0% rejected) -> mean of remaining 2 (48, 53) = 50.5%
+  eng.on_soil_moisture(0u, 48.0f);
+  eng.on_soil_moisture(1u, 53.0f);
+  eng.on_soil_moisture(2u, 2.0f);
+  auto t1 = eng.telemetry();
+  assert(t1.soil_moisture_valid);
+  assert(t1.active_soil_probes == 2u);
+  assert(t1.configured_soil_probes == 3u);
+  assert(near(t1.soil_moisture_pct, 50.5f));
+  assert(eng.format_watering_status().find("50.5% [2/3]") != std::string::npos);
+
+  // 2. When probe #2 reads 12% (>= 5% valid outlier), 3-probe median(12, 48, 53) = 48.0% (no false watering!)
+  eng.on_soil_moisture(2u, 12.0f);
+  auto t2 = eng.telemetry();
+  assert(t2.active_soil_probes == 3u);
+  assert(near(t2.soil_moisture_pct, 48.0f));
+  assert(!eng.tick_control().set_pump_on);
+
+  // 3. Arbitrary N > 8 probes (e.g. 11 probes) works dynamically without fixed array limit
+  for (size_t i = 3u; i < 11u; ++i) {
+    eng.on_soil_moisture(i, 40.0f + static_cast<float>(i));
+  }
+  auto t11 = eng.telemetry();
+  assert(t11.active_soil_probes == 11u);
+  assert(t11.configured_soil_probes == 11u);
+
+  // 4. Air temp (4 sensors -> trimmed mean of middle 2), Air RH (3 sensors -> median), External temp (3 -> median)
+  eng.on_air_temp(0u, 19.0f);   // low outlier
+  eng.on_air_temp(1u, 23.0f);
+  eng.on_air_temp(2u, 24.0f);
+  eng.on_air_temp(3u, 38.0f);   // high outlier
+  eng.on_air_humidity(0u, 65.0f);
+  eng.on_air_humidity(1u, 70.0f);
+  eng.on_air_humidity(2u, 99.0f);  // outlier
+  eng.on_external_temp(0u, -30.0f);
+  eng.on_external_temp(1u, 15.0f);
+  eng.on_external_temp(2u, 16.0f);
+  eng.on_illuminance(0u, 80.0f);    // shaded by leaf
+  eng.on_illuminance(1u, 6200.0f);
+  eng.on_illuminance(2u, 9100.0f);
+
+  auto c_multi = eng.tick_control();
+  apply_basic(eng, c_multi);
+  auto tm = eng.telemetry();
+  assert(tm.air_temperature_valid && near(tm.air_temperature_c, 23.5f));  // (23 + 24) / 2
+  assert(tm.air_humidity_valid && near(tm.air_humidity_pct, 70.0f));      // median(65, 70, 99)
+  assert(tm.external_temperature_valid && near(tm.external_temperature_c, 15.0f));
+  assert(tm.illuminance_valid && near(tm.illuminance_lux, 6200.0f));
+  assert(tm.is_day);  // 6200 lx >= 500 lx fallback
+
+  // 5. Stale degradation: advance 2000s (> 1800s ble_stale_timeout), refresh only 1 moisture probe -> seamlessly falls back to N=1
+  advance_s(eng, 2000u);
+  eng.on_soil_moisture(1u, 26.0f);  // below 30% start
+  eng.on_air_temp(0u, 23.5f);
+  eng.on_air_humidity(0u, 70.0f);
+  auto t_deg = eng.telemetry();
+  assert(t_deg.active_soil_probes == 1u);
+  assert(near(t_deg.soil_moisture_pct, 26.0f));
+  assert(!t_deg.fault_lockout);
+  auto c_water = eng.tick_control();
+  assert(c_water.set_pump_on);  // single fresh probe at 26% < 30% triggers pulse
+  ++g_tests;
+}
+
 }  // namespace
 
 int main() {
@@ -797,6 +886,7 @@ int main() {
   test_humidifier_blower_assist_and_overrun();
   test_shared_meter_power_baseline_subtraction();
   test_humidifier_pid_tpi_and_lockout();
-  std::printf("PASS: %d/11 control_engine test groups passed.\n", g_tests);
+  test_universal_multi_sensor_pools();
+  std::printf("PASS: %d/12 control_engine test groups passed.\n", g_tests);
   return 0;
 }

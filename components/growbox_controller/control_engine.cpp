@@ -20,7 +20,92 @@ float clampf(float v, float lo, float hi) {
 
 bool approx_eq(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) <= eps; }
 
+float median_of_vector(std::vector<float> &vals) {
+  if (vals.empty()) return NAN;
+  std::sort(vals.begin(), vals.end());
+  size_t n = vals.size();
+  if ((n % 2u) == 1u) return vals[n / 2u];
+  return 0.5f * (vals[n / 2u - 1u] + vals[n / 2u]);
+}
+
 }  // namespace
+
+void SensorPool::clear() { samples_.clear(); }
+
+void SensorPool::set_configured_count(size_t count) {
+  if (count > samples_.size()) {
+    samples_.resize(count);
+  }
+}
+
+void SensorPool::update(size_t index, float value, uint32_t now_sec) {
+  if (std::isnan(value)) return;
+  if (index >= samples_.size()) {
+    samples_.resize(index + 1u);
+  }
+  samples_[index].value = value;
+  samples_[index].last_sec = now_sec;
+  samples_[index].has_value = true;
+}
+
+SensorPool::Resolution SensorPool::resolve(uint32_t now_sec, uint32_t stale_timeout_s, float min_valid,
+                                           float max_valid) const {
+  Resolution out{};
+  out.configured_count = samples_.size();
+  std::vector<float> valid_vals;
+  std::vector<float> fresh_vals;
+  valid_vals.reserve(samples_.size());
+  fresh_vals.reserve(samples_.size());
+
+  uint32_t min_seen_age = UINT32_MAX;
+  uint32_t min_fresh_age = UINT32_MAX;
+  uint32_t min_valid_age = UINT32_MAX;
+
+  for (const auto &s : samples_) {
+    if (!s.has_value || std::isnan(s.value)) continue;
+    uint32_t age_s = (now_sec >= s.last_sec) ? (now_sec - s.last_sec) : 0u;
+    out.seen_count += 1u;
+    if (age_s < min_seen_age) min_seen_age = age_s;
+
+    bool is_fresh = (stale_timeout_s == 0u) || (age_s <= stale_timeout_s);
+    if (is_fresh) {
+      fresh_vals.push_back(s.value);
+      out.fresh_count += 1u;
+      if (age_s < min_fresh_age) min_fresh_age = age_s;
+
+      if (s.value >= min_valid && s.value <= max_valid) {
+        valid_vals.push_back(s.value);
+        out.valid_count += 1u;
+        if (age_s < min_valid_age) min_valid_age = age_s;
+      }
+    }
+  }
+
+  if (out.seen_count > 0u) {
+    out.has_any_seen = true;
+    out.min_seen_age_s = min_seen_age;
+  }
+
+  if (!valid_vals.empty()) {
+    out.has_any_fresh = true;
+    out.has_valid = true;
+    out.effective_value = median_of_vector(valid_vals);
+    out.freshest_age_s = min_valid_age;
+  } else if (!fresh_vals.empty()) {
+    out.has_any_fresh = true;
+    out.has_valid = false;
+    out.effective_value = median_of_vector(fresh_vals);
+    out.freshest_age_s = min_fresh_age;
+  } else if (out.seen_count > 0u) {
+    out.has_any_fresh = false;
+    out.has_valid = false;
+    out.effective_value = NAN;
+    out.freshest_age_s = min_seen_age;
+  } else {
+    out.effective_value = NAN;
+  }
+  return out;
+}
 
 void ControlEngine::init(const EngineConfig &config) {
   config_ = config;
@@ -53,12 +138,13 @@ void ControlEngine::init(const EngineConfig &config) {
   clock_anchor_sec_ = 0u;
   last_clock_save_sec_ = 0u;
 
-  has_soil_moisture_ = false;
-  has_soil_temp_ = false;
-  has_illuminance_ = false;
-  has_air_temp_ = false;
-  has_air_rh_ = false;
-  has_external_temp_ = false;
+  soil_moisture_pool_.clear();
+  soil_temp_pool_.clear();
+  illuminance_pool_.clear();
+  air_temp_pool_.clear();
+  air_rh_pool_.clear();
+  external_temp_pool_.clear();
+  humidifier_power_pool_.clear();
 
   pump_state_ = false;
   pulse_started_sec_ = 0u;
@@ -406,56 +492,69 @@ ActuatorCommands ControlEngine::handle_button(ButtonKey key) {
   return ActuatorCommands{};
 }
 
-void ControlEngine::on_soil_moisture(float pct) {
-  if (std::isnan(pct)) return;
-  soil_moisture_pct_ = pct;
-  last_soil_moisture_sec_ = mono_sec_;
-  has_soil_moisture_ = true;
+SensorPool::Resolution ControlEngine::resolve_soil_moisture() const {
+  return soil_moisture_pool_.resolve(mono_sec_, config_.watering.ble_stale_timeout_s,
+                                     config_.watering.min_valid_moisture_pct, 100.0f);
+}
 
+SensorPool::Resolution ControlEngine::resolve_soil_temp() const {
+  return soil_temp_pool_.resolve(mono_sec_, config_.heating.soil_temp_stale_s, -55.0f, 100.0f);
+}
+
+SensorPool::Resolution ControlEngine::resolve_illuminance() const {
+  return illuminance_pool_.resolve(mono_sec_, config_.watering.ble_stale_timeout_s, 0.0f, 1000000.0f);
+}
+
+SensorPool::Resolution ControlEngine::resolve_air_temp() const {
+  return air_temp_pool_.resolve(mono_sec_, config_.heating.air_temp_stale_s, -55.0f, 100.0f);
+}
+
+SensorPool::Resolution ControlEngine::resolve_air_humidity() const {
+  return air_rh_pool_.resolve(mono_sec_, config_.heating.air_temp_stale_s, 0.0f, 100.0f);
+}
+
+SensorPool::Resolution ControlEngine::resolve_external_temp() const {
+  return external_temp_pool_.resolve(mono_sec_, config_.heating.external_temp_stale_s, -65.0f, 100.0f);
+}
+
+SensorPool::Resolution ControlEngine::resolve_humidifier_power() const {
+  return humidifier_power_pool_.resolve(mono_sec_, config_.heating.air_temp_stale_s, 0.0f, 50000.0f);
+}
+
+void ControlEngine::on_soil_moisture(size_t probe_index, float pct) {
+  if (std::isnan(pct)) return;
+  soil_moisture_pool_.update(probe_index, pct, mono_sec_);
+
+  SensorPool::Resolution sm = resolve_soil_moisture();
   float target_m = state_.moisture_target_pct;
   float min_target = state_.moisture_start_pct + config_.watering.min_deadband_pct;
   if (target_m < min_target) target_m = min_target;
 
-  if ((state_.flags & kFlagInWateringCycle) != 0u && pct >= target_m) {
+  if ((state_.flags & kFlagInWateringCycle) != 0u && sm.has_valid && sm.effective_value >= target_m) {
     state_.flags &= static_cast<uint8_t>(~kFlagInWateringCycle);
     state_.unresponsive_pulses = 0;
     mark_dirty_immediate();
   }
 }
 
-void ControlEngine::on_soil_temp(float temp_c) {
-  if (std::isnan(temp_c)) return;
-  soil_temp_c_ = temp_c;
-  last_soil_temp_sec_ = mono_sec_;
-  has_soil_temp_ = true;
+void ControlEngine::on_soil_temp(size_t probe_index, float temp_c) {
+  soil_temp_pool_.update(probe_index, temp_c, mono_sec_);
 }
 
-void ControlEngine::on_illuminance(float lux) {
-  if (std::isnan(lux)) return;
-  illuminance_lux_ = lux;
-  last_illuminance_sec_ = mono_sec_;
-  has_illuminance_ = true;
+void ControlEngine::on_illuminance(size_t probe_index, float lux) {
+  illuminance_pool_.update(probe_index, lux, mono_sec_);
 }
 
-void ControlEngine::on_air_temp(float temp_c) {
-  if (std::isnan(temp_c)) return;
-  air_temp_c_ = temp_c;
-  last_air_temp_sec_ = mono_sec_;
-  has_air_temp_ = true;
+void ControlEngine::on_air_temp(size_t probe_index, float temp_c) {
+  air_temp_pool_.update(probe_index, temp_c, mono_sec_);
 }
 
-void ControlEngine::on_air_humidity(float rh_pct) {
-  if (std::isnan(rh_pct)) return;
-  air_rh_pct_ = rh_pct;
-  last_air_rh_sec_ = mono_sec_;
-  has_air_rh_ = true;
+void ControlEngine::on_air_humidity(size_t probe_index, float rh_pct) {
+  air_rh_pool_.update(probe_index, rh_pct, mono_sec_);
 }
 
-void ControlEngine::on_external_temp(float temp_c) {
-  if (std::isnan(temp_c)) return;
-  external_temp_c_ = temp_c;
-  last_external_temp_sec_ = mono_sec_;
-  has_external_temp_ = true;
+void ControlEngine::on_external_temp(size_t probe_index, float temp_c) {
+  external_temp_pool_.update(probe_index, temp_c, mono_sec_);
 }
 
 uint8_t ControlEngine::power_bucket_index() const {
@@ -512,7 +611,15 @@ void ControlEngine::sync_heat_conducting(bool conducting) {
   }
 }
 
-ActuatorCommands ControlEngine::on_humidifier_power(float watts) {
+ActuatorCommands ControlEngine::on_humidifier_power(size_t probe_index, float watts) {
+  if (std::isnan(watts)) return ActuatorCommands{};
+  humidifier_power_pool_.update(probe_index, watts, mono_sec_);
+  SensorPool::Resolution res = resolve_humidifier_power();
+  if (!res.has_valid) return ActuatorCommands{};
+  return evaluate_humidifier_power(res.effective_value);
+}
+
+ActuatorCommands ControlEngine::evaluate_humidifier_power(float watts) {
   ActuatorCommands cmds{};
   if (std::isnan(watts)) return cmds;
 
@@ -747,29 +854,22 @@ ActuatorCommands ControlEngine::tick_1s() {
   return cmds;
 }
 
-bool ControlEngine::is_external_temp_fresh() const {
-  return has_external_temp_ && ((mono_sec_ - last_external_temp_sec_) <= config_.heating.external_temp_stale_s);
-}
+bool ControlEngine::is_external_temp_fresh() const { return resolve_external_temp().has_valid; }
 
-bool ControlEngine::is_soil_temp_fresh() const {
-  return has_soil_temp_ && ((mono_sec_ - last_soil_temp_sec_) <= config_.heating.soil_temp_stale_s);
-}
+bool ControlEngine::is_soil_temp_fresh() const { return resolve_soil_temp().has_valid; }
 
-bool ControlEngine::is_air_temp_fresh() const {
-  return has_air_temp_ && ((mono_sec_ - last_air_temp_sec_) <= config_.heating.air_temp_stale_s);
-}
+bool ControlEngine::is_air_temp_fresh() const { return resolve_air_temp().has_valid; }
 
-bool ControlEngine::is_air_hum_fresh() const {
-  return has_air_rh_ && ((mono_sec_ - last_air_rh_sec_) <= config_.heating.air_temp_stale_s);
-}
+bool ControlEngine::is_air_hum_fresh() const { return resolve_air_humidity().has_valid; }
 
 bool ControlEngine::is_ble_moisture_stale_fault() const {
   bool auto_active = has_auto_flag(SwitchKey::AUTO_WATERING) ||
-                     (has_auto_flag(SwitchKey::AUTO_HEATING) && has_soil_temp_);
+                     (has_auto_flag(SwitchKey::AUTO_HEATING) && resolve_soil_temp().has_any_seen);
   if (!auto_active || mono_sec_ <= config_.watering.ble_fault_timeout_s) {
     return false;
   }
-  return !has_soil_moisture_ || ((mono_sec_ - last_soil_moisture_sec_) > config_.watering.ble_fault_timeout_s);
+  SensorPool::Resolution sm = resolve_soil_moisture();
+  return !sm.has_any_seen || (sm.min_seen_age_s > config_.watering.ble_fault_timeout_s);
 }
 
 float ControlEngine::effective_target_temp(bool day_win) const {
@@ -821,9 +921,11 @@ bool ControlEngine::resolve_day_window(const TimeSample &time_now) {
   else if (dur_m <= 0) day_win = false;
   else day_win = (((min_of_day - start_m + 1440) % 1440) < dur_m);
 
-  if (!has_auto_flag(SwitchKey::AUTO_PHOTOPERIOD) && has_illuminance_ &&
-      ((mono_sec_ - last_illuminance_sec_) <= config_.watering.ble_stale_timeout_s)) {
-    day_win = (illuminance_lux_ >= 500.0f);
+  if (!has_auto_flag(SwitchKey::AUTO_PHOTOPERIOD)) {
+    SensorPool::Resolution ill = resolve_illuminance();
+    if (ill.has_valid) {
+      day_win = (ill.effective_value >= 500.0f);
+    }
   }
   return day_win;
 }
@@ -833,11 +935,13 @@ void ControlEngine::update_heating(bool day_win, ActuatorCommands &cmds) {
   bool temp_fresh = false;
   float curr_temp = NAN;
 
-  if (is_soil_temp_fresh()) {
-    curr_temp = soil_temp_c_;
+  SensorPool::Resolution st = resolve_soil_temp();
+  SensorPool::Resolution at = resolve_air_temp();
+  if (st.has_valid) {
+    curr_temp = st.effective_value;
     temp_fresh = true;
-  } else if (is_air_temp_fresh()) {
-    curr_temp = air_temp_c_;
+  } else if (at.has_valid) {
+    curr_temp = at.effective_value;
     temp_fresh = true;
   }
 
@@ -856,7 +960,8 @@ void ControlEngine::update_heating(bool day_win, ActuatorCommands &cmds) {
     }
   }
 
-  bool ext_active = is_external_temp_fresh();
+  SensorPool::Resolution ext = resolve_external_temp();
+  bool ext_active = ext.has_valid;
   // Bumpless transfer: reset integral only slightly or preserve it cleanly on ext transitions.
   // Keeping integral clamped avoids sudden power drops when external weather goes stale.
   last_ext_temp_active_ = ext_active;
@@ -871,7 +976,7 @@ void ControlEngine::update_heating(bool day_win, ActuatorCommands &cmds) {
     float p_term = config_.heating.coef_int * err;
     float ext_ff = 0.0f;
     if (ext_active) {
-      ext_ff = config_.heating.coef_ext * (target_temp - external_temp_c_);
+      ext_ff = config_.heating.coef_ext * (target_temp - ext.effective_value);
     }
 
     float dt_min = static_cast<float>(config_.control_interval_s) / 60.0f;
@@ -1095,12 +1200,11 @@ void ControlEngine::update_watering(bool day_win, ActuatorCommands &cmds) {
       mono_sec_ < config_.watering.boot_stabilize_s) {
     return;
   }
-  if (!has_soil_moisture_ || (mono_sec_ - last_soil_moisture_sec_) > config_.watering.ble_stale_timeout_s) {
+  SensorPool::Resolution sm = resolve_soil_moisture();
+  if (!sm.has_any_fresh || !sm.has_valid || std::isnan(sm.effective_value)) {
     return;
   }
-  if (std::isnan(soil_moisture_pct_) || soil_moisture_pct_ < config_.watering.min_valid_moisture_pct) {
-    return;
-  }
+  float eff_moisture = sm.effective_value;
 
   float start_m = state_.moisture_start_pct;
   float target_m = state_.moisture_target_pct;
@@ -1108,7 +1212,7 @@ void ControlEngine::update_watering(bool day_win, ActuatorCommands &cmds) {
     target_m = start_m + config_.watering.min_deadband_pct;
   }
 
-  if ((state_.flags & kFlagInWateringCycle) != 0u && soil_moisture_pct_ >= target_m) {
+  if ((state_.flags & kFlagInWateringCycle) != 0u && eff_moisture >= target_m) {
     state_.flags &= static_cast<uint8_t>(~kFlagInWateringCycle);
     state_.unresponsive_pulses = 0;
     mark_dirty_immediate();
@@ -1123,15 +1227,15 @@ void ControlEngine::update_watering(bool day_win, ActuatorCommands &cmds) {
     return;
   }
   if (has_auto_flag(SwitchKey::DAYTIME_ONLY_WATERING) &&
-      soil_moisture_pct_ >= config_.watering.emergency_moisture_pct && !day_win) {
+      eff_moisture >= config_.watering.emergency_moisture_pct && !day_win) {
     return;
   }
 
   int dur = static_cast<int>(state_.pulse_duration_s);
   if ((state_.flags & kFlagInWateringCycle) == 0u) {
-    if (soil_moisture_pct_ >= start_m) return;
+    if (eff_moisture >= start_m) return;
     state_.flags |= kFlagInWateringCycle;
-    state_.cycle_baseline_moisture = soil_moisture_pct_;
+    state_.cycle_baseline_moisture = eff_moisture;
     state_.unresponsive_pulses = 1;
     mark_dirty_immediate();
     ActuatorCommands pulse = trigger_timed_pulse(dur, false);
@@ -1139,8 +1243,8 @@ void ControlEngine::update_watering(bool day_win, ActuatorCommands &cmds) {
     return;
   }
 
-  if (soil_moisture_pct_ >= (state_.cycle_baseline_moisture + config_.watering.min_rise_pct)) {
-    state_.cycle_baseline_moisture = soil_moisture_pct_;
+  if (eff_moisture >= (state_.cycle_baseline_moisture + config_.watering.min_rise_pct)) {
+    state_.cycle_baseline_moisture = eff_moisture;
     state_.unresponsive_pulses = 1;
     mark_dirty_immediate();
   } else {
@@ -1175,13 +1279,16 @@ ActuatorCommands ControlEngine::tick_control(const TimeSample &time_now) {
   update_heating(day_win, cmds);
 
   // C. Humidifier VPD Loop
-  bool vpd_valid = is_air_temp_fresh() && is_air_hum_fresh();
-  float curr_vpd = vpd_valid ? compute_vpd_kpa(air_temp_c_, air_rh_pct_) : NAN;
+  SensorPool::Resolution at = resolve_air_temp();
+  SensorPool::Resolution rh = resolve_air_humidity();
+  SensorPool::Resolution st = resolve_soil_temp();
+  bool vpd_valid = at.has_valid && rh.has_valid;
+  float curr_vpd = vpd_valid ? compute_vpd_kpa(at.effective_value, rh.effective_value) : NAN;
   update_humidifier(curr_vpd, vpd_valid, cmds);
 
   // D. Circulation & Coordinated Exhaust Fans
-  bool temp_fresh = is_soil_temp_fresh() || is_air_temp_fresh();
-  float curr_temp = is_soil_temp_fresh() ? soil_temp_c_ : (is_air_temp_fresh() ? air_temp_c_ : NAN);
+  bool temp_fresh = st.has_valid || at.has_valid;
+  float curr_temp = st.has_valid ? st.effective_value : (at.has_valid ? at.effective_value : NAN);
   update_fans(day_win, temp_fresh, curr_temp, effective_target_temp(day_win), curr_vpd, vpd_valid, cmds);
 
   // E. Autonomous Watering Pulse-and-Soak
@@ -1192,9 +1299,16 @@ ActuatorCommands ControlEngine::tick_control(const TimeSample &time_now) {
 
 TelemetrySnapshot ControlEngine::telemetry() const {
   TelemetrySnapshot t{};
-  bool vpd_valid = is_air_temp_fresh() && is_air_hum_fresh();
+  SensorPool::Resolution sm = resolve_soil_moisture();
+  SensorPool::Resolution st = resolve_soil_temp();
+  SensorPool::Resolution ill = resolve_illuminance();
+  SensorPool::Resolution at = resolve_air_temp();
+  SensorPool::Resolution rh = resolve_air_humidity();
+  SensorPool::Resolution ext = resolve_external_temp();
+
+  bool vpd_valid = at.has_valid && rh.has_valid;
   t.air_vpd_valid = vpd_valid;
-  t.air_vpd_kpa = vpd_valid ? compute_vpd_kpa(air_temp_c_, air_rh_pct_) : NAN;
+  t.air_vpd_kpa = vpd_valid ? compute_vpd_kpa(at.effective_value, rh.effective_value) : NAN;
   t.heat_duty_pct = current_heat_duty_pct_;
   t.humidifier_duty_pct = humidifier_duty_pct();
   t.target_temperature_c = effective_target_temp(is_day_window_);
@@ -1207,11 +1321,26 @@ TelemetrySnapshot ControlEngine::telemetry() const {
     t.soak_remaining_min = (elapsed_s >= cooldown_s) ? 0.0f : static_cast<float>(cooldown_s - elapsed_s) / 60.0f;
   }
 
-  t.soil_signal_age_valid = has_soil_moisture_;
-  t.soil_signal_age_min = has_soil_moisture_ ? static_cast<float>(mono_sec_ - last_soil_moisture_sec_) / 60.0f : NAN;
-  t.external_temp_age_valid = has_external_temp_;
-  t.external_temp_age_min =
-      has_external_temp_ ? static_cast<float>(mono_sec_ - last_external_temp_sec_) / 60.0f : NAN;
+  t.soil_moisture_valid = sm.has_any_fresh;
+  t.soil_moisture_pct = sm.has_any_fresh ? sm.effective_value : NAN;
+  t.active_soil_probes = sm.valid_count;
+  t.configured_soil_probes = sm.configured_count;
+
+  t.soil_temperature_valid = st.has_valid;
+  t.soil_temperature_c = st.has_valid ? st.effective_value : NAN;
+  t.illuminance_valid = ill.has_valid;
+  t.illuminance_lux = ill.has_valid ? ill.effective_value : NAN;
+  t.air_temperature_valid = at.has_valid;
+  t.air_temperature_c = at.has_valid ? at.effective_value : NAN;
+  t.air_humidity_valid = rh.has_valid;
+  t.air_humidity_pct = rh.has_valid ? rh.effective_value : NAN;
+  t.external_temperature_valid = ext.has_valid;
+  t.external_temperature_c = ext.has_valid ? ext.effective_value : NAN;
+
+  t.soil_signal_age_valid = sm.has_any_seen;
+  t.soil_signal_age_min = sm.has_any_seen ? static_cast<float>(sm.freshest_age_s) / 60.0f : NAN;
+  t.external_temp_age_valid = ext.has_any_seen;
+  t.external_temp_age_min = ext.has_any_seen ? static_cast<float>(ext.freshest_age_s) / 60.0f : NAN;
   t.humidifier_net_power_valid = has_humidifier_net_power_;
   t.humidifier_net_power_w = has_humidifier_net_power_ ? humidifier_net_power_w_ : NAN;
 
@@ -1222,7 +1351,7 @@ TelemetrySnapshot ControlEngine::telemetry() const {
   t.humidifier_empty = (t.tank_status != TankStatus::OK_2_OF_2);
   t.is_day = is_day_window_;
   t.overheat_active = overheat_active_;
-  t.external_temp_active = is_external_temp_fresh();
+  t.external_temp_active = ext.has_valid;
   t.profile_index = state_.profile_index;
   t.profile_name = current_profile_name();
   return t;
@@ -1258,19 +1387,22 @@ std::string ControlEngine::format_watering_status() const {
                   static_cast<unsigned>(config_.watering.boot_stabilize_s - mono_sec_));
     return std::string(buf);
   }
-  if (!has_soil_moisture_) {
+  SensorPool::Resolution sm = resolve_soil_moisture();
+  if (!sm.has_any_seen) {
     return "Waiting for Soil Moisture Packet...";
   }
-  uint32_t age_s = mono_sec_ - last_soil_moisture_sec_;
-  if (age_s > config_.watering.ble_stale_timeout_s) {
-    std::snprintf(buf, sizeof(buf), "Paused — Stale Soil Sensor (%um)", static_cast<unsigned>(age_s / 60u));
+  if (!sm.has_any_fresh) {
+    std::snprintf(buf, sizeof(buf), "Paused — Stale Soil Sensor (%um)",
+                  static_cast<unsigned>(sm.freshest_age_s / 60u));
     return std::string(buf);
   }
-  if (soil_moisture_pct_ < config_.watering.min_valid_moisture_pct) {
-    std::snprintf(buf, sizeof(buf), "Paused — Probe in Air (%.0f%% < %.0f%%)", soil_moisture_pct_,
+  if (!sm.has_valid) {
+    std::snprintf(buf, sizeof(buf), "Paused — Probe in Air (%.0f%% < %.0f%%)", sm.effective_value,
                   config_.watering.min_valid_moisture_pct);
     return std::string(buf);
   }
+  float eff_moisture = sm.effective_value;
+  bool multi = (sm.configured_count > 1u);
   if (state_.daily_pumped_ml >= state_.max_daily_ml) {
     std::snprintf(buf, sizeof(buf), "Paused — Daily Cap Reached (%.0f mL)", state_.daily_pumped_ml);
     return std::string(buf);
@@ -1280,11 +1412,22 @@ std::string ControlEngine::format_watering_status() const {
   if (has_soak_timer_ && (mono_sec_ - last_pulse_end_sec_) < cooldown_s) {
     uint32_t rem_m = (cooldown_s - (mono_sec_ - last_pulse_end_sec_) + 59u) / 60u;
     if ((state_.flags & kFlagInWateringCycle) != 0u) {
-      std::snprintf(buf, sizeof(buf), "Soaking (%um left · %.0f%% -> %.0f%%)", static_cast<unsigned>(rem_m),
-                    soil_moisture_pct_, state_.moisture_target_pct);
+      if (multi) {
+        std::snprintf(buf, sizeof(buf), "Soaking (%um left · %.1f%% [%zu/%zu] -> %.0f%%)",
+                      static_cast<unsigned>(rem_m), eff_moisture, sm.valid_count, sm.configured_count,
+                      state_.moisture_target_pct);
+      } else {
+        std::snprintf(buf, sizeof(buf), "Soaking (%um left · %.0f%% -> %.0f%%)", static_cast<unsigned>(rem_m),
+                      eff_moisture, state_.moisture_target_pct);
+      }
     } else {
-      std::snprintf(buf, sizeof(buf), "Cooldown (%um left · Soil %.0f%%)", static_cast<unsigned>(rem_m),
-                    soil_moisture_pct_);
+      if (multi) {
+        std::snprintf(buf, sizeof(buf), "Cooldown (%um left · Soil %.1f%% [%zu/%zu])",
+                      static_cast<unsigned>(rem_m), eff_moisture, sm.valid_count, sm.configured_count);
+      } else {
+        std::snprintf(buf, sizeof(buf), "Cooldown (%um left · Soil %.0f%%)", static_cast<unsigned>(rem_m),
+                      eff_moisture);
+      }
     }
     return std::string(buf);
   }
@@ -1295,17 +1438,22 @@ std::string ControlEngine::format_watering_status() const {
     target_m = start_m + config_.watering.min_deadband_pct;
   }
   bool in_cycle = (state_.flags & kFlagInWateringCycle) != 0u;
-  bool needs_water = in_cycle ? (soil_moisture_pct_ < target_m) : (soil_moisture_pct_ < start_m);
+  bool needs_water = in_cycle ? (eff_moisture < target_m) : (eff_moisture < start_m);
   if (needs_water && has_auto_flag(SwitchKey::DAYTIME_ONLY_WATERING) &&
-      soil_moisture_pct_ >= config_.watering.emergency_moisture_pct && !is_day_window_) {
-    std::snprintf(buf, sizeof(buf), "Waiting for Daylight (Soil %.0f%%)", soil_moisture_pct_);
+      eff_moisture >= config_.watering.emergency_moisture_pct && !is_day_window_) {
+    std::snprintf(buf, sizeof(buf), "Waiting for Daylight (Soil %.0f%%)", eff_moisture);
     return std::string(buf);
   }
   if (needs_water) {
-    std::snprintf(buf, sizeof(buf), "Armed — Dosing Imminent (%.0f%%)", soil_moisture_pct_);
+    std::snprintf(buf, sizeof(buf), "Armed — Dosing Imminent (%.0f%%)", eff_moisture);
     return std::string(buf);
   }
-  std::snprintf(buf, sizeof(buf), "Idle — Soil OK (%.0f%% >= %.0f%%)", soil_moisture_pct_, start_m);
+  if (multi) {
+    std::snprintf(buf, sizeof(buf), "Idle — Soil OK (%.1f%% [%zu/%zu] >= %.0f%%)", eff_moisture, sm.valid_count,
+                  sm.configured_count, start_m);
+  } else {
+    std::snprintf(buf, sizeof(buf), "Idle — Soil OK (%.0f%% >= %.0f%%)", eff_moisture, start_m);
+  }
   return std::string(buf);
 }
 

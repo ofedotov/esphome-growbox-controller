@@ -33,7 +33,7 @@ int main() {
     g_mock_millis = 0u;
     GrowBoxController ctrl;
 
-    sensor::Sensor s_moist, s_soil_t, s_air_t, s_air_rh, s_ext_t, s_pwr;
+    sensor::Sensor s_moist, s_moist2, s_moist3, s_soil_t, s_air_t, s_air_t2, s_air_rh, s_ext_t, s_pwr;
     time::RealTimeClock rtc;
     rtc.fake_now = {true, 2026, 12, 22, 10, 0};
 
@@ -42,7 +42,7 @@ int main() {
     output::BinaryOutput out_led;
     fan::Fan f_circ, f_exh;
 
-    sensor::Sensor o_vpd, o_duty, o_hduty, o_daily, o_total, o_soak, o_sage, o_eage, o_target, o_hnet;
+    sensor::Sensor o_vpd, o_duty, o_hduty, o_daily, o_total, o_soak, o_eff_m, o_eff_at, o_sage, o_eage, o_target, o_hnet;
     binary_sensor::BinarySensor b_fault, b_wlock, b_hlock, b_hempty, b_day, b_oh, b_ext;
     text_sensor::TextSensor t_status, t_tanks;
 
@@ -61,9 +61,12 @@ int main() {
     btn_clear.set_key(growbox::ButtonKey::CLEAR_LOCKOUT);
     btn_pulse.set_key(growbox::ButtonKey::MANUAL_PULSE);
 
-    ctrl.set_soil_moisture_sensor(&s_moist);
+    ctrl.add_soil_moisture_sensor(&s_moist);
+    ctrl.add_soil_moisture_sensor(&s_moist2);
+    ctrl.add_soil_moisture_sensor(&s_moist3);
     ctrl.set_soil_temperature_sensor(&s_soil_t);
-    ctrl.set_air_temperature_sensor(&s_air_t);
+    ctrl.add_air_temperature_sensor(&s_air_t);
+    ctrl.add_air_temperature_sensor(&s_air_t2);
     ctrl.set_air_humidity_sensor(&s_air_rh);
     ctrl.set_external_temperature_sensor(&s_ext_t);
     ctrl.set_humidifier_power_sensor(&s_pwr);
@@ -83,6 +86,8 @@ int main() {
     ctrl.set_daily_pumped_sensor(&o_daily);
     ctrl.set_total_pumped_sensor(&o_total);
     ctrl.set_soak_remaining_sensor(&o_soak);
+    ctrl.set_effective_soil_moisture_sensor(&o_eff_m);
+    ctrl.set_effective_air_temperature_sensor(&o_eff_at);
     ctrl.set_soil_signal_age_sensor(&o_sage);
     ctrl.set_external_temp_age_sensor(&o_eage);
     ctrl.set_target_temperature_sensor(&o_target);
@@ -131,9 +136,14 @@ int main() {
 
     s_soil_t.publish_state(21.0f);
     s_air_t.publish_state(24.0f);
+    s_air_t2.publish_state(25.0f);
     s_air_rh.publish_state(45.0f);
     s_ext_t.publish_state(10.0f);
     s_moist.publish_state(35.0f);
+    s_moist2.publish_state(2.0f);   // in-air outlier (< 5%) rejected
+    s_moist3.publish_state(41.0f);
+    assert(std::fabs(o_eff_m.state - 38.0f) < 1e-3f);
+    assert(std::fabs(o_eff_at.state - 24.5f) < 1e-3f);
 
     g_mock_millis = 15000u;
     ctrl.loop();
