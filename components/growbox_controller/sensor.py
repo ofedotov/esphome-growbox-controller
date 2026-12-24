@@ -19,6 +19,7 @@ from . import CONF_GROWBOX_CONTROLLER_ID, GrowBoxController
 
 CONF_AIR_VPD = "air_vpd"
 CONF_HEAT_DUTY = "heat_duty"
+CONF_HUMIDIFIER_DUTY = "humidifier_duty"
 CONF_DAILY_PUMPED = "daily_pumped"
 CONF_TOTAL_PUMPED = "total_pumped"
 CONF_SOAK_REMAINING = "soak_remaining"
@@ -30,6 +31,7 @@ CONF_HUMIDIFIER_NET_POWER = "humidifier_net_power"
 SENSOR_DEFS = [
     (CONF_AIR_VPD, "set_air_vpd_sensor"),
     (CONF_HEAT_DUTY, "set_heat_duty_sensor"),
+    (CONF_HUMIDIFIER_DUTY, "set_humidifier_duty_sensor"),
     (CONF_DAILY_PUMPED, "set_daily_pumped_sensor"),
     (CONF_TOTAL_PUMPED, "set_total_pumped_sensor"),
     (CONF_SOAK_REMAINING, "set_soak_remaining_sensor"),
@@ -51,6 +53,12 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_HEAT_DUTY): sensor.sensor_schema(
             unit_of_measurement=UNIT_PERCENT,
             icon="mdi:heating-coil",
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+        cv.Optional(CONF_HUMIDIFIER_DUTY): sensor.sensor_schema(
+            unit_of_measurement=UNIT_PERCENT,
+            icon="mdi:air-humidifier",
             accuracy_decimals=0,
             state_class=STATE_CLASS_MEASUREMENT,
         ),

@@ -9,8 +9,8 @@ Standalone, reusable ESPHome external component implementing an autonomous 6-cha
 - **Heating mat TPI + Integral + External Feedforward:**
   `duty = clamp(coef_int * err + integral + coef_ext * (T_target - T_ext), 0, 1)`
   with conditional anti-windup, configurable overheat cutoff hysteresis (default `35.0 / 34.0 °C`), `soil_temp -> air_temp` fallback, and automatic zeroing of the external feedforward term if `external_temperature_id` is missing or stale (`> 45 min`).
-- **Humidifier VPD loop + PZEM-004T dry-run lockout:**
-  On-chip Tetens VPD calculation, `90 s` anti-short-cycle holdoff, `+0.08 / -0.07 kPa` hysteresis, settled power classification (`2/2 OK`, `1/2 Empty`, `2/2 Empty`), optional shared-inlet baseline subtraction (`power_baseline_subtraction: true` + `co_load_settle: 4s` + `notify_heat_conducting(bool)` for meters placed upstream of lamp/heater loads), and automatic SSR shutoff + independent lockout after `2` consecutive settled checks `< 4.5 W`. Cleared via `Clear Lockout` or toggling `Auto Humidifier VPD` off and on.
+- **Humidifier VPD loop (Hysteresis or PID+TPI) + PZEM-004T dry-run lockout:**
+  On-chip Tetens VPD calculation with selectable `mode: hysteresis` (`90 s` anti-short-cycle holdoff, `+0.08 / -0.07 kPa` hysteresis) or `mode: pid` (PI/PID with filtered measurement derivative, unilateral `[0, integral_max]` anti-windup, `45 s` TPI window, and `min_pulse` / `min_off_time` PSU protection), settled power classification (`2/2 OK`, `1/2 Empty`, `2/2 Empty`), optional shared-inlet baseline subtraction (`power_baseline_subtraction: true` + `co_load_settle: 4s` + `notify_heat_conducting(bool)` for meters placed upstream of lamp/heater loads), and automatic SSR shutoff + independent lockout after `2` consecutive settled checks `< 4.5 W`. Cleared via `Clear Lockout` or toggling `Auto Humidifier VPD` off and on.
 - **Coordinated 12V PWM fans with independent channel switches:** Independent `auto_circulation` (day/night circulation speed plus optional humidifier-coupled blower assist `humidifier_assist_pct` + `humidifier_overrun` post-purge) and `auto_exhaust` (base speed ramped by over-temperature or excess humidity while humidifier is OFF).
 - **Pulse-and-soak watering state machine:** Independent `1 s` pump watchdog (max `60 s`), `90 s` boot stabilize, stale soil sensor pause/fault, `< 5%` probe-in-air guard, soak cooldown, daily mL cap with midnight/24 h rollover, daytime-only with `< 18%` emergency bypass, and 3-pulse no-rise lockout.
 - **Strict idempotent auto loops:** When an `Auto ...` switch is ON, the engine enforces the desired state every control tick. Manual control requires turning that loop's `Auto` switch OFF (except `Manual Pulse`, `Prime Tubing`, and `Emergency Stop`).
@@ -41,7 +41,7 @@ See [examples/growbox_controller_full.yaml](examples/growbox_controller_full.yam
 
 All sub-platform entities are optional under `platform: growbox_controller` with `growbox_controller_id`:
 
-- **`sensor`:** `air_vpd`, `heat_duty`, `daily_pumped`, `total_pumped`, `soak_remaining`, `soil_signal_age`, `external_temp_age`, `target_temperature`, `humidifier_net_power`
+- **`sensor`:** `air_vpd`, `heat_duty`, `humidifier_duty`, `daily_pumped`, `total_pumped`, `soak_remaining`, `soil_signal_age`, `external_temp_age`, `target_temperature`, `humidifier_net_power`
 - **`binary_sensor`:** `fault_lockout`, `watering_lockout`, `humidifier_lockout`, `humidifier_empty`, `is_day`, `overheat_active`, `external_temp_active`
 - **`text_sensor`:** `watering_status`, `humidifier_tanks`
 - **`number`:** `day_start_hour`, `photoperiod_hours`, `day_target_temp`, `night_target_temp`, `target_vpd`, `circulation_day_speed`, `circulation_night_speed`, `exhaust_base_speed`, `start_moisture`, `target_moisture`, `pulse_duration`, `soak_cooldown`, `max_daily_cap`, `pump_flow_rate`

@@ -42,7 +42,7 @@ int main() {
     output::BinaryOutput out_led;
     fan::Fan f_circ, f_exh;
 
-    sensor::Sensor o_vpd, o_duty, o_daily, o_total, o_soak, o_sage, o_eage, o_target, o_hnet;
+    sensor::Sensor o_vpd, o_duty, o_hduty, o_daily, o_total, o_soak, o_sage, o_eage, o_target, o_hnet;
     binary_sensor::BinarySensor b_fault, b_wlock, b_hlock, b_hempty, b_day, b_oh, b_ext;
     text_sensor::TextSensor t_status, t_tanks;
 
@@ -79,6 +79,7 @@ int main() {
 
     ctrl.set_air_vpd_sensor(&o_vpd);
     ctrl.set_heat_duty_sensor(&o_duty);
+    ctrl.set_humidifier_duty_sensor(&o_hduty);
     ctrl.set_daily_pumped_sensor(&o_daily);
     ctrl.set_total_pumped_sensor(&o_total);
     ctrl.set_soak_remaining_sensor(&o_soak);

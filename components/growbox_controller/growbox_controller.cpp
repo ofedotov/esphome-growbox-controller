@@ -199,11 +199,24 @@ void GrowBoxController::dump_config() {
   ESP_LOGCONFIG(TAG, "  Heating: coef_int=%.3f coef_ext=%.3f ki_per_min=%.4f integral_max=%.2f overheat=%.1f/%.1f C",
                 config_.heating.coef_int, config_.heating.coef_ext, config_.heating.ki_per_min,
                 config_.heating.integral_max, config_.heating.overheat_trip_c, config_.heating.overheat_resume_c);
-  ESP_LOGCONFIG(TAG, "  Humidifier: vpd_on=+%.2f vpd_off=-%.2f holdoff=%us settle=%us empty_checks=%u",
-                config_.humidifier.vpd_on_offset_kpa, config_.humidifier.vpd_off_offset_kpa,
-                static_cast<unsigned>(config_.humidifier.min_holdoff_s),
-                static_cast<unsigned>(config_.humidifier.settle_time_s),
-                static_cast<unsigned>(config_.humidifier.empty_checks_for_lockout));
+  if (config_.humidifier.pid_mode) {
+    ESP_LOGCONFIG(TAG,
+                  "  Humidifier (PID+TPI): kp=%.2f ki_per_min=%.3f kd_sec=%.1f tau=%us period=%us min_pulse=%us "
+                  "min_off=%us settle=%us empty_checks=%u",
+                  config_.humidifier.kp, config_.humidifier.ki_per_min, config_.humidifier.kd_sec,
+                  static_cast<unsigned>(config_.humidifier.derivative_tau_s),
+                  static_cast<unsigned>(config_.humidifier.tpi_period_s),
+                  static_cast<unsigned>(config_.humidifier.min_pulse_s),
+                  static_cast<unsigned>(config_.humidifier.min_off_s),
+                  static_cast<unsigned>(config_.humidifier.settle_time_s),
+                  static_cast<unsigned>(config_.humidifier.empty_checks_for_lockout));
+  } else {
+    ESP_LOGCONFIG(TAG, "  Humidifier (Hysteresis): vpd_on=+%.2f vpd_off=-%.2f holdoff=%us settle=%us empty_checks=%u",
+                  config_.humidifier.vpd_on_offset_kpa, config_.humidifier.vpd_off_offset_kpa,
+                  static_cast<unsigned>(config_.humidifier.min_holdoff_s),
+                  static_cast<unsigned>(config_.humidifier.settle_time_s),
+                  static_cast<unsigned>(config_.humidifier.empty_checks_for_lockout));
+  }
   ESP_LOGCONFIG(TAG, "  Profiles: %u configured (Active: %s)", static_cast<unsigned>(config_.profiles.size()),
                 engine_.current_profile_name().c_str());
 }
@@ -223,6 +236,10 @@ void GrowBoxController::handle_switch_write(growbox::SwitchKey key, bool state) 
   }
   if (key == growbox::SwitchKey::AUTO_HEATING && !state && heat_output_ != nullptr) {
     heat_output_->set_level(0.0f);
+  }
+  if (key == growbox::SwitchKey::AUTO_HUMIDIFIER && !state && config_.humidifier.pid_mode &&
+      humidifier_switch_ != nullptr && humidifier_switch_->state) {
+    humidifier_switch_->turn_off();
   }
   publish_telemetry(false);
   persist_if_needed();
@@ -315,6 +332,9 @@ void GrowBoxController::publish_telemetry(bool force) {
   }
   if (sensor_heat_duty_ != nullptr) {
     sensor_heat_duty_->publish_state(t.heat_duty_pct);
+  }
+  if (sensor_humidifier_duty_ != nullptr) {
+    sensor_humidifier_duty_->publish_state(t.humidifier_duty_pct);
   }
   if (sensor_daily_pumped_ != nullptr) {
     sensor_daily_pumped_->publish_state(t.daily_pumped_ml);

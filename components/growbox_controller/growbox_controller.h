@@ -94,10 +94,19 @@ class GrowBoxController : public Component {
   void set_heat_air_temp_stale_s(uint32_t s) { config_.heating.air_temp_stale_s = s; }
 
   // Humidifier config setters
+  void set_humid_pid_mode(bool v) { config_.humidifier.pid_mode = v; }
   void set_humid_vpd_on_offset(float v) { config_.humidifier.vpd_on_offset_kpa = v; }
   void set_humid_vpd_off_offset(float v) { config_.humidifier.vpd_off_offset_kpa = v; }
   void set_humid_min_holdoff_s(uint32_t s) { config_.humidifier.min_holdoff_s = s; }
   void set_humid_min_on_time_s(uint32_t s) { config_.humidifier.min_on_time_s = s; }
+  void set_humid_kp(float v) { config_.humidifier.kp = v; }
+  void set_humid_ki_per_min(float v) { config_.humidifier.ki_per_min = v; }
+  void set_humid_kd_sec(float v) { config_.humidifier.kd_sec = v; }
+  void set_humid_integral_max(float v) { config_.humidifier.integral_max = v; }
+  void set_humid_derivative_tau_s(uint32_t s) { config_.humidifier.derivative_tau_s = s; }
+  void set_humid_tpi_period_s(uint32_t s) { config_.humidifier.tpi_period_s = s; }
+  void set_humid_min_pulse_s(uint32_t s) { config_.humidifier.min_pulse_s = s; }
+  void set_humid_min_off_s(uint32_t s) { config_.humidifier.min_off_s = s; }
   void set_humid_settle_time_s(uint32_t s) { config_.humidifier.settle_time_s = s; }
   void set_humid_power_ok_min(float v) { config_.humidifier.power_ok_min_w = v; }
   void set_humid_power_empty_max(float v) { config_.humidifier.power_empty_max_w = v; }
@@ -155,6 +164,7 @@ class GrowBoxController : public Component {
   // Optional published sensors
   void set_air_vpd_sensor(sensor::Sensor *s) { sensor_air_vpd_ = s; }
   void set_heat_duty_sensor(sensor::Sensor *s) { sensor_heat_duty_ = s; }
+  void set_humidifier_duty_sensor(sensor::Sensor *s) { sensor_humidifier_duty_ = s; }
   void set_daily_pumped_sensor(sensor::Sensor *s) { sensor_daily_pumped_ = s; }
   void set_total_pumped_sensor(sensor::Sensor *s) { sensor_total_pumped_ = s; }
   void set_soak_remaining_sensor(sensor::Sensor *s) { sensor_soak_remaining_ = s; }
@@ -236,6 +246,7 @@ class GrowBoxController : public Component {
   // Published sensors
   sensor::Sensor *sensor_air_vpd_{nullptr};
   sensor::Sensor *sensor_heat_duty_{nullptr};
+  sensor::Sensor *sensor_humidifier_duty_{nullptr};
   sensor::Sensor *sensor_daily_pumped_{nullptr};
   sensor::Sensor *sensor_total_pumped_{nullptr};
   sensor::Sensor *sensor_soak_remaining_{nullptr};

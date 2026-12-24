@@ -17,6 +17,15 @@ void advance_s(ControlEngine &eng, uint32_t seconds) {
     if (cmds.set_pump_off && eng.pump_state()) {
       eng.on_pump_state_changed(false);
     }
+    if (cmds.has_humidifier_cmd) {
+      auto fan_cmds = eng.on_humidifier_state_changed(cmds.humidifier_on);
+      if (fan_cmds.has_circ_fan_cmd) {
+        eng.sync_circ_fan_state(fan_cmds.circ_fan_pct > 0, fan_cmds.circ_fan_pct);
+      }
+    }
+    if (cmds.has_circ_fan_cmd) {
+      eng.sync_circ_fan_state(cmds.circ_fan_pct > 0, cmds.circ_fan_pct);
+    }
   }
 }
 
@@ -664,6 +673,116 @@ void test_shared_meter_power_baseline_subtraction() {
   ++g_tests;
 }
 
+void test_humidifier_pid_tpi_and_lockout() {
+  EngineConfig cfg{};
+  cfg.control_interval_s = 5u;
+  cfg.humidifier.pid_mode = true;
+  cfg.humidifier.kp = 1.0f;
+  cfg.humidifier.ki_per_min = 0.30f;
+  cfg.humidifier.kd_sec = 10.0f;
+  cfg.humidifier.integral_max = 0.85f;
+  cfg.humidifier.derivative_tau_s = 45u;
+  cfg.humidifier.tpi_period_s = 45u;
+  cfg.humidifier.min_pulse_s = 12u;
+  cfg.humidifier.min_off_s = 10u;
+  cfg.humidifier.settle_time_s = 8u;
+  cfg.humidifier.power_ok_min_w = 15.0f;
+  cfg.humidifier.power_empty_max_w = 4.5f;
+  cfg.humidifier.empty_checks_for_lockout = 2u;
+  cfg.fans.humidifier_assist_pct = 85;
+  cfg.fans.humidifier_overrun_s = 6u;
+
+  ControlEngine eng;
+  eng.init(cfg);
+  eng.set_auto_mode(SwitchKey::AUTO_HUMIDIFIER, true);
+  eng.set_auto_mode(SwitchKey::AUTO_CIRCULATION, true);
+  eng.set_auto_mode(SwitchKey::AUTO_EXHAUST, true);
+  eng.set_setpoint(SetpointKey::CIRCULATION_DAY_SPEED, 0.0f);
+  eng.set_setpoint(SetpointKey::EXHAUST_BASE_SPEED, 0.0f);
+  eng.set_setpoint(SetpointKey::TARGET_VPD, 1.10f);
+
+  // 1. Small positive error below min_pulse (12/45 = 26.7%): stays OFF (PFM sub-threshold)
+  eng.on_air_temp(25.0f);
+  eng.on_air_humidity(63.0f);  // VPD ~= 1.172 -> err = +0.072 -> duty ~7.4% (< 12s/45s)
+  auto c_sub = eng.tick_control();
+  assert(!c_sub.has_humidifier_cmd);
+  assert(!eng.humidifier_state());
+  assert(eng.telemetry().humidifier_duty_pct > 5.0f && eng.telemetry().humidifier_duty_pct < 12.0f);
+
+  // 2. Moderate dry error (~45% duty -> ~20 s pulse in 45 s window): starts ON immediately without waiting for wrap
+  advance_s(eng, 15u);
+  eng.on_air_temp(25.0f);
+  eng.on_air_humidity(51.5f);  // VPD ~= 1.536 -> err = +0.436 -> duty ~45% (~20 s ON / 25 s OFF)
+  auto c_on = eng.tick_control();
+  assert(c_on.has_humidifier_cmd && c_on.humidifier_on);
+  apply_basic(eng, c_on);
+  assert(eng.humidifier_state());
+  float duty1 = eng.telemetry().humidifier_duty_pct;
+  assert(duty1 > 35.0f && duty1 < 60.0f);
+
+  // Settled PZEM check at +10 s (>= 8 s settle_time) inside the TPI pulse classifies 2/2 OK
+  advance_s(eng, 10u);
+  assert(eng.humidifier_state());
+  auto p_ok = eng.on_humidifier_power(19.6f);
+  assert(!p_ok.has_humidifier_cmd);
+  assert(eng.format_humidifier_tanks() == "2/2 OK");
+
+  // Advance past pulse end (+15 s -> 25 s into 45 s window): TPI turns humidifier OFF automatically via tick_1s()
+  advance_s(eng, 15u);
+  assert(!eng.humidifier_state());
+
+  // While PID demand is active (humid_tpi_on_s_ > 0), exhaust dehumidification does NOT fight during OFF phase
+  auto c_mid = eng.tick_control();
+  apply_basic(eng, c_mid);
+  assert(!c_mid.has_exhaust_fan_cmd);
+
+  // Completing the 45 s window starts the next TPI pulse automatically
+  advance_s(eng, 21u);
+  assert(eng.humidifier_state());
+
+  // 3. Changing TARGET_VPD setpoint does NOT cause derivative kick (derivative is on measurement only)
+  apply_basic(eng, eng.tick_control());
+  float duty_before_sp = eng.telemetry().humidifier_duty_pct;
+  advance_s(eng, 5u);
+  eng.set_setpoint(SetpointKey::TARGET_VPD, 1.20f);  // ΔSP = +0.10 -> ΔP = -10%, ΔI = +0.84%, ΔD = 0
+  auto c_sp = eng.tick_control();
+  apply_basic(eng, c_sp);
+  float duty_after_sp = eng.telemetry().humidifier_duty_pct;
+  assert(duty_before_sp - duty_after_sp > 8.0f && duty_before_sp - duty_after_sp < 11.0f);
+
+  // 4. Anti-windup & unilateral [0, integral_max] clamp: sustained humid air decays integral cleanly to 0.0
+  for (int i = 0; i < 30; ++i) {
+    advance_s(eng, 5u);
+    eng.on_air_temp(25.0f);
+    eng.on_air_humidity(75.0f);  // VPD ~= 0.79 < 1.20
+    apply_basic(eng, eng.tick_control());
+  }
+  assert(near(eng.humidifier_integral(), 0.0f));
+  assert(near(eng.telemetry().humidifier_duty_pct, 0.0f));
+  assert(!eng.humidifier_state());
+
+  // 5. Dry-tank lockout inside PID+TPI resets integral and duty to 0% and shuts off SSR immediately
+  advance_s(eng, 15u);
+  eng.on_air_temp(25.0f);
+  eng.on_air_humidity(42.0f);  // VPD ~= 1.84 -> high duty
+  apply_basic(eng, eng.tick_control());
+  assert(eng.humidifier_state());
+  advance_s(eng, 9u);
+  assert(!eng.on_humidifier_power(1.2f).has_humidifier_cmd);  // empty check #1
+  advance_s(eng, 5u);
+  auto p_lock = eng.on_humidifier_power(1.1f);                // empty check #2 -> lockout
+  assert(p_lock.has_humidifier_cmd && !p_lock.humidifier_on);
+  apply_basic(eng, p_lock);
+  assert(eng.telemetry().humidifier_lockout);
+  assert(near(eng.humidifier_integral(), 0.0f));
+  assert(near(eng.telemetry().humidifier_duty_pct, 0.0f));
+
+  // Stays OFF across subsequent 1s and control ticks until cleared
+  advance_s(eng, 60u);
+  assert(!eng.humidifier_state());
+  ++g_tests;
+}
+
 }  // namespace
 
 int main() {
@@ -677,6 +796,7 @@ int main() {
   test_configurable_watering_defaults_and_60s_pulse();
   test_humidifier_blower_assist_and_overrun();
   test_shared_meter_power_baseline_subtraction();
-  std::printf("PASS: %d/10 control_engine test groups passed.\n", g_tests);
+  test_humidifier_pid_tpi_and_lockout();
+  std::printf("PASS: %d/11 control_engine test groups passed.\n", g_tests);
   return 0;
 }

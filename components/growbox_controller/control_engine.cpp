@@ -81,6 +81,14 @@ void ControlEngine::init(const EngineConfig &config) {
   has_empty_check_ = false;
   humid_overrun_until_sec_ = 0u;
   has_humid_overrun_ = false;
+  humid_integral_ = 0.0f;
+  current_humid_duty_pct_ = 0.0f;
+  humid_dvpd_filt_ = 0.0f;
+  prev_humid_vpd_ = 0.0f;
+  last_humid_pid_sec_ = 0u;
+  has_prev_humid_vpd_ = false;
+  humid_tpi_on_s_ = 0u;
+  humid_tpi_anchor_sec_ = 0u;
 
   lamp_state_ = false;
   heat_conducting_ = false;
@@ -356,11 +364,20 @@ void ControlEngine::set_auto_mode(SwitchKey key, bool enabled) {
   if (key == SwitchKey::AUTO_CIRCULATION && !enabled) {
     has_humid_overrun_ = false;
   }
+  if (key == SwitchKey::AUTO_HUMIDIFIER && !enabled) {
+    current_humid_duty_pct_ = 0.0f;
+    humid_integral_ = 0.0f;
+    humid_dvpd_filt_ = 0.0f;
+    has_prev_humid_vpd_ = false;
+    humid_tpi_on_s_ = 0u;
+  }
   if (key == SwitchKey::AUTO_HUMIDIFIER && !prev && enabled) {
     // Toggling Auto Humidifier OFF -> ON clears dry-run lockout (after user refills tanks)
     state_.flags &= static_cast<uint8_t>(~kFlagHumidifierLockout);
     consecutive_empty_checks_ = 0u;
     has_empty_check_ = false;
+    humid_dvpd_filt_ = 0.0f;
+    has_prev_humid_vpd_ = false;
   }
   if (prev != enabled) {
     mark_dirty_immediate();
@@ -572,6 +589,11 @@ ActuatorCommands ControlEngine::on_humidifier_power(float watts) {
         state_.flags |= kFlagHumidifierLockout;
         mark_dirty_immediate();
       }
+      current_humid_duty_pct_ = 0.0f;
+      humid_integral_ = 0.0f;
+      humid_dvpd_filt_ = 0.0f;
+      has_prev_humid_vpd_ = false;
+      humid_tpi_on_s_ = 0u;
       cmds.has_humidifier_cmd = true;
       cmds.humidifier_on = false;
     }
@@ -682,6 +704,8 @@ void ControlEngine::clear_lockouts() {
   state_.unresponsive_pulses = 0;
   consecutive_empty_checks_ = 0u;
   has_empty_check_ = false;
+  humid_dvpd_filt_ = 0.0f;
+  has_prev_humid_vpd_ = false;
   mark_dirty_immediate();
 }
 
@@ -703,6 +727,7 @@ ActuatorCommands ControlEngine::tick_1s() {
   if (pump_state_ && mono_sec_ >= pump_off_at_sec_) {
     cmds.set_pump_off = true;
   }
+  evaluate_humidifier_tpi(cmds);
   if (!humidifier_state_ && has_humid_overrun_ && mono_sec_ >= humid_overrun_until_sec_) {
     has_humid_overrun_ = false;
     if (has_auto_flag(SwitchKey::AUTO_CIRCULATION)) {
@@ -739,7 +764,8 @@ bool ControlEngine::is_air_hum_fresh() const {
 }
 
 bool ControlEngine::is_ble_moisture_stale_fault() const {
-  bool auto_active = has_auto_flag(SwitchKey::AUTO_WATERING) || has_auto_flag(SwitchKey::AUTO_HEATING);
+  bool auto_active = has_auto_flag(SwitchKey::AUTO_WATERING) ||
+                     (has_auto_flag(SwitchKey::AUTO_HEATING) && has_soil_temp_);
   if (!auto_active || mono_sec_ <= config_.watering.ble_fault_timeout_s) {
     return false;
   }
@@ -872,8 +898,8 @@ void ControlEngine::update_heating(bool day_win, ActuatorCommands &cmds) {
   cmds.heat_duty = duty;
 }
 
-void ControlEngine::update_humidifier(float vpd_kpa, bool vpd_valid, ActuatorCommands &cmds) {
-  if (!has_auto_flag(SwitchKey::AUTO_HUMIDIFIER)) {
+void ControlEngine::evaluate_humidifier_tpi(ActuatorCommands &cmds) {
+  if (!config_.humidifier.pid_mode || !has_auto_flag(SwitchKey::AUTO_HUMIDIFIER)) {
     return;
   }
   if ((state_.flags & kFlagHumidifierLockout) != 0u) {
@@ -883,6 +909,102 @@ void ControlEngine::update_humidifier(float vpd_kpa, bool vpd_valid, ActuatorCom
     }
     return;
   }
+  uint32_t period_s = std::max<uint32_t>(10u, config_.humidifier.tpi_period_s);
+  uint32_t min_on_s = std::min(period_s, config_.humidifier.min_pulse_s);
+  uint32_t min_off_s = std::min(period_s, config_.humidifier.min_off_s);
+
+  uint32_t pos = (mono_sec_ >= humid_tpi_anchor_sec_) ? ((mono_sec_ - humid_tpi_anchor_sec_) % period_s) : 0u;
+  bool want_on = (pos < humid_tpi_on_s_);
+  if (want_on == humidifier_state_) {
+    return;
+  }
+  uint32_t guard_s = humidifier_state_ ? min_on_s : min_off_s;
+  bool guard_ok = !has_humid_toggle_ || ((mono_sec_ - last_humid_toggle_sec_) >= guard_s);
+  if (guard_ok) {
+    cmds.has_humidifier_cmd = true;
+    cmds.humidifier_on = want_on;
+  }
+}
+
+void ControlEngine::update_humidifier(float vpd_kpa, bool vpd_valid, ActuatorCommands &cmds) {
+  if (!has_auto_flag(SwitchKey::AUTO_HUMIDIFIER)) {
+    return;
+  }
+  if ((state_.flags & kFlagHumidifierLockout) != 0u) {
+    current_humid_duty_pct_ = 0.0f;
+    humid_integral_ = 0.0f;
+    humid_dvpd_filt_ = 0.0f;
+    has_prev_humid_vpd_ = false;
+    humid_tpi_on_s_ = 0u;
+    if (humidifier_state_) {
+      cmds.has_humidifier_cmd = true;
+      cmds.humidifier_on = false;
+    }
+    return;
+  }
+
+  if (config_.humidifier.pid_mode) {
+    if (!vpd_valid || std::isnan(vpd_kpa)) {
+      current_humid_duty_pct_ = 0.0f;
+      humid_tpi_on_s_ = 0u;
+      has_prev_humid_vpd_ = false;
+      evaluate_humidifier_tpi(cmds);
+      return;
+    }
+
+    float dt_s = static_cast<float>(config_.control_interval_s);
+    float d_term = 0.0f;
+    if (has_prev_humid_vpd_ && mono_sec_ > last_humid_pid_sec_) {
+      dt_s = static_cast<float>(mono_sec_ - last_humid_pid_sec_);
+      float raw_dv = clampf((vpd_kpa - prev_humid_vpd_) / dt_s, -0.10f, 0.10f);
+      float tau_s = static_cast<float>(std::max<uint32_t>(1u, config_.humidifier.derivative_tau_s));
+      float alpha = dt_s / (tau_s + dt_s);
+      humid_dvpd_filt_ += alpha * (raw_dv - humid_dvpd_filt_);
+      d_term = config_.humidifier.kd_sec * humid_dvpd_filt_;
+    } else {
+      humid_dvpd_filt_ = 0.0f;
+    }
+    prev_humid_vpd_ = vpd_kpa;
+    last_humid_pid_sec_ = mono_sec_;
+    has_prev_humid_vpd_ = true;
+
+    float err = vpd_kpa - state_.target_vpd_kpa;
+    float p_term = config_.humidifier.kp * err;
+    float pre_duty = p_term + humid_integral_ + d_term;
+
+    bool sat_high = (pre_duty >= 1.0f && err > 0.0f);
+    bool sat_low = (pre_duty <= 0.0f && err < 0.0f && humid_integral_ <= 0.0f);
+    if (!sat_high && !sat_low) {
+      float dt_min = dt_s / 60.0f;
+      float imax = clampf(config_.humidifier.integral_max, 0.0f, 1.0f);
+      humid_integral_ = clampf(humid_integral_ + config_.humidifier.ki_per_min * err * dt_min, 0.0f, imax);
+    }
+
+    float duty = clampf(p_term + humid_integral_ + d_term, 0.0f, 1.0f);
+    current_humid_duty_pct_ = duty * 100.0f;
+
+    uint32_t period_s = std::max<uint32_t>(10u, config_.humidifier.tpi_period_s);
+    uint32_t min_on_s = std::min(period_s, config_.humidifier.min_pulse_s);
+    uint32_t min_off_s = std::min(period_s, config_.humidifier.min_off_s);
+    uint32_t want_on_s = static_cast<uint32_t>(std::lround(duty * static_cast<float>(period_s)));
+    uint32_t next_on_s = want_on_s;
+    if (next_on_s < min_on_s) {
+      next_on_s = 0u;
+    } else if ((period_s - next_on_s) < min_off_s) {
+      next_on_s = period_s;
+    }
+
+    if (humid_tpi_on_s_ == 0u && next_on_s > 0u && !humidifier_state_) {
+      bool off_ready = !has_humid_toggle_ || ((mono_sec_ - last_humid_toggle_sec_) >= min_off_s);
+      if (off_ready) {
+        humid_tpi_anchor_sec_ = mono_sec_;
+      }
+    }
+    humid_tpi_on_s_ = next_on_s;
+    evaluate_humidifier_tpi(cmds);
+    return;
+  }
+
   if (!vpd_valid || std::isnan(vpd_kpa)) {
     return;
   }
@@ -946,7 +1068,9 @@ void ControlEngine::update_fans(bool day_win, bool temp_fresh, float curr_temp, 
     }
   }
 
-  if (!humid_eff_on && vpd_valid && !std::isnan(vpd_kpa)) {
+  bool humid_demand_active =
+      humid_eff_on || (config_.humidifier.pid_mode && has_auto_flag(SwitchKey::AUTO_HUMIDIFIER) && humid_tpi_on_s_ > 0u);
+  if (!humid_demand_active && vpd_valid && !std::isnan(vpd_kpa)) {
     float under_vpd = (state_.target_vpd_kpa - config_.fans.dehum_trigger_offset_kpa) - vpd_kpa;
     if (under_vpd > 0.0f) {
       int dehum_pct = config_.fans.min_ramp_pct +
@@ -1072,6 +1196,7 @@ TelemetrySnapshot ControlEngine::telemetry() const {
   t.air_vpd_valid = vpd_valid;
   t.air_vpd_kpa = vpd_valid ? compute_vpd_kpa(air_temp_c_, air_rh_pct_) : NAN;
   t.heat_duty_pct = current_heat_duty_pct_;
+  t.humidifier_duty_pct = humidifier_duty_pct();
   t.target_temperature_c = effective_target_temp(is_day_window_);
   t.daily_pumped_ml = state_.daily_pumped_ml;
   t.total_pumped_ml = state_.total_pumped_ml;

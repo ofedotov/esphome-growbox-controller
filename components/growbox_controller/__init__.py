@@ -44,10 +44,17 @@ CONF_EXTERNAL_TEMP_STALE_TIMEOUT = "external_temp_stale_timeout"
 CONF_AIR_TEMP_STALE_TIMEOUT = "air_temp_stale_timeout"
 
 CONF_HUMIDIFIER = "humidifier"
+CONF_MODE = "mode"
 CONF_VPD_ON_OFFSET = "vpd_on_offset"
 CONF_VPD_OFF_OFFSET = "vpd_off_offset"
 CONF_MIN_HOLDOFF = "min_holdoff"
 CONF_MIN_ON_TIME = "min_on_time"
+CONF_KP = "kp"
+CONF_KD_SEC = "kd_sec"
+CONF_DERIVATIVE_TAU = "derivative_tau"
+CONF_TPI_PERIOD = "tpi_period"
+CONF_MIN_PULSE = "min_pulse"
+CONF_MIN_OFF_TIME = "min_off_time"
 CONF_SETTLE_TIME = "settle_time"
 CONF_POWER_OK_MIN = "power_ok_min"
 CONF_POWER_EMPTY_MAX = "power_empty_max"
@@ -122,10 +129,19 @@ HEATING_SCHEMA = cv.Schema(
 
 HUMIDIFIER_SCHEMA = cv.Schema(
     {
+        cv.Optional(CONF_MODE, default="hysteresis"): cv.one_of("hysteresis", "pid", lower=True),
         cv.Optional(CONF_VPD_ON_OFFSET, default=0.08): cv.float_range(min=0.01, max=1.0),
         cv.Optional(CONF_VPD_OFF_OFFSET, default=0.07): cv.float_range(min=-0.50, max=1.0),
         cv.Optional(CONF_MIN_HOLDOFF, default="90s"): cv.positive_time_period_seconds,
         cv.Optional(CONF_MIN_ON_TIME, default="0s"): cv.positive_time_period_seconds,
+        cv.Optional(CONF_KP, default=0.85): cv.float_range(min=0.0, max=20.0),
+        cv.Optional(CONF_KI_PER_MIN, default=0.25): cv.float_range(min=0.0, max=5.0),
+        cv.Optional(CONF_KD_SEC, default=10.0): cv.float_range(min=0.0, max=300.0),
+        cv.Optional(CONF_INTEGRAL_MAX, default=0.85): cv.float_range(min=0.0, max=1.0),
+        cv.Optional(CONF_DERIVATIVE_TAU, default="45s"): cv.positive_time_period_seconds,
+        cv.Optional(CONF_TPI_PERIOD, default="45s"): cv.positive_time_period_seconds,
+        cv.Optional(CONF_MIN_PULSE, default="10s"): cv.positive_time_period_seconds,
+        cv.Optional(CONF_MIN_OFF_TIME, default="10s"): cv.positive_time_period_seconds,
         cv.Optional(CONF_SETTLE_TIME, default="25s"): cv.positive_time_period_seconds,
         cv.Optional(CONF_POWER_OK_MIN, default=15.0): cv.float_range(min=0.0, max=500.0),
         cv.Optional(CONF_POWER_EMPTY_MAX, default=4.5): cv.float_range(min=0.0, max=500.0),
@@ -188,10 +204,19 @@ def _validate_config(config):
             )
 
     if humid := config.get(CONF_HUMIDIFIER):
-        if humid[CONF_VPD_ON_OFFSET] + humid[CONF_VPD_OFF_OFFSET] <= 0.01:
-            raise cv.Invalid(
-                f"{CONF_VPD_ON_OFFSET} + {CONF_VPD_OFF_OFFSET} must be > 0.01 kPa for positive hysteresis"
-            )
+        if humid[CONF_MODE] == "hysteresis":
+            if humid[CONF_VPD_ON_OFFSET] + humid[CONF_VPD_OFF_OFFSET] <= 0.01:
+                raise cv.Invalid(
+                    f"{CONF_VPD_ON_OFFSET} + {CONF_VPD_OFF_OFFSET} must be > 0.01 kPa for positive hysteresis"
+                )
+        else:
+            if humid[CONF_TPI_PERIOD].total_seconds < 15:
+                raise cv.Invalid(f"{CONF_TPI_PERIOD} must be >= 15s in pid mode")
+            if (
+                humid[CONF_MIN_PULSE].total_seconds + humid[CONF_MIN_OFF_TIME].total_seconds
+                > humid[CONF_TPI_PERIOD].total_seconds
+            ):
+                raise cv.Invalid(f"{CONF_MIN_PULSE} + {CONF_MIN_OFF_TIME} must not exceed {CONF_TPI_PERIOD}")
 
     seen_names: set[str] = set()
     for p in config.get(CONF_PROFILES, []):
@@ -281,10 +306,19 @@ async def to_code(config):
         cg.add(hub.set_heat_air_temp_stale_s(heating[CONF_AIR_TEMP_STALE_TIMEOUT]))
 
     if humid := config.get(CONF_HUMIDIFIER):
+        cg.add(hub.set_humid_pid_mode(humid[CONF_MODE] == "pid"))
         cg.add(hub.set_humid_vpd_on_offset(humid[CONF_VPD_ON_OFFSET]))
         cg.add(hub.set_humid_vpd_off_offset(humid[CONF_VPD_OFF_OFFSET]))
         cg.add(hub.set_humid_min_holdoff_s(humid[CONF_MIN_HOLDOFF]))
         cg.add(hub.set_humid_min_on_time_s(humid[CONF_MIN_ON_TIME]))
+        cg.add(hub.set_humid_kp(humid[CONF_KP]))
+        cg.add(hub.set_humid_ki_per_min(humid[CONF_KI_PER_MIN]))
+        cg.add(hub.set_humid_kd_sec(humid[CONF_KD_SEC]))
+        cg.add(hub.set_humid_integral_max(humid[CONF_INTEGRAL_MAX]))
+        cg.add(hub.set_humid_derivative_tau_s(humid[CONF_DERIVATIVE_TAU]))
+        cg.add(hub.set_humid_tpi_period_s(humid[CONF_TPI_PERIOD]))
+        cg.add(hub.set_humid_min_pulse_s(humid[CONF_MIN_PULSE]))
+        cg.add(hub.set_humid_min_off_s(humid[CONF_MIN_OFF_TIME]))
         cg.add(hub.set_humid_settle_time_s(humid[CONF_SETTLE_TIME]))
         cg.add(hub.set_humid_power_ok_min(humid[CONF_POWER_OK_MIN]))
         cg.add(hub.set_humid_power_empty_max(humid[CONF_POWER_EMPTY_MAX]))

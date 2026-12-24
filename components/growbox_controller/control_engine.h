@@ -80,10 +80,19 @@ struct HeatingConfig {
 };
 
 struct HumidifierConfig {
+  bool pid_mode{false};
   float vpd_on_offset_kpa{0.08f};
   float vpd_off_offset_kpa{0.07f};
   uint32_t min_holdoff_s{90u};
   uint32_t min_on_time_s{0u};  // 0 = use min_holdoff_s for both ON and OFF
+  float kp{0.85f};
+  float ki_per_min{0.25f};
+  float kd_sec{10.0f};
+  float integral_max{0.85f};
+  uint32_t derivative_tau_s{45u};
+  uint32_t tpi_period_s{45u};
+  uint32_t min_pulse_s{10u};
+  uint32_t min_off_s{10u};
   uint32_t settle_time_s{25u};
   float power_ok_min_w{15.0f};
   float power_empty_max_w{4.5f};
@@ -192,6 +201,7 @@ struct TelemetrySnapshot {
   float air_vpd_kpa{0.0f};
   bool air_vpd_valid{false};
   float heat_duty_pct{0.0f};
+  float humidifier_duty_pct{0.0f};
   float target_temperature_c{0.0f};
   float daily_pumped_ml{0.0f};
   float total_pumped_ml{0.0f};
@@ -280,6 +290,10 @@ class ControlEngine {
 
   uint32_t mono_sec() const { return mono_sec_; }
   float heat_integral() const { return heat_integral_; }
+  float humidifier_integral() const { return humid_integral_; }
+  float humidifier_duty_pct() const {
+    return config_.humidifier.pid_mode ? current_humid_duty_pct_ : (humidifier_state_ ? 100.0f : 0.0f);
+  }
   bool pump_state() const { return pump_state_; }
   bool humidifier_state() const { return humidifier_state_; }
   bool lamp_state() const { return lamp_state_; }
@@ -307,6 +321,7 @@ class ControlEngine {
   bool resolve_day_window(const TimeSample &time_now);
   void update_heating(bool day_win, ActuatorCommands &cmds);
   void update_humidifier(float vpd_kpa, bool vpd_valid, ActuatorCommands &cmds);
+  void evaluate_humidifier_tpi(ActuatorCommands &cmds);
   void update_fans(bool day_win, bool temp_fresh, float curr_temp, float target_temp, float vpd_kpa, bool vpd_valid,
                    ActuatorCommands &cmds);
   void update_watering(bool day_win, ActuatorCommands &cmds);
@@ -370,6 +385,14 @@ class ControlEngine {
   bool has_empty_check_{false};
   uint32_t humid_overrun_until_sec_{0u};
   bool has_humid_overrun_{false};
+  float humid_integral_{0.0f};
+  float current_humid_duty_pct_{0.0f};
+  float humid_dvpd_filt_{0.0f};
+  float prev_humid_vpd_{0.0f};
+  uint32_t last_humid_pid_sec_{0u};
+  bool has_prev_humid_vpd_{false};
+  uint32_t humid_tpi_on_s_{0u};
+  uint32_t humid_tpi_anchor_sec_{0u};
 
   // Lamp / heat / fan mirrored states & shared-meter baseline buckets
   bool lamp_state_{false};
